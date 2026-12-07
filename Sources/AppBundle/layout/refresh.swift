@@ -105,12 +105,18 @@ func runLightSession<T>(
     activeRefreshTask?.cancel() // Give priority to runSession
     activeRefreshTask = nil
     FocusTrace.log("light session: \(event), frontmost \(frontmostAppTraceDescription)")
+    let start = ContinuousClock.now
     let syncRequest = NativeFocusSyncRequest()
     return try await $nativeFocusSyncRequest.withValue(syncRequest) {
         try await $refreshSessionEvent.withValue(event) {
-            let nativeFocused = try await getNativeFocusedWindow(.cancellable)
-            if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
-            updateFocusCache(nativeFocused)
+            switch await getNativeFocusedWindow(within: lightSessionNativeFocusDeadline) {
+                case .answered(let nativeFocused):
+                    if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
+                    updateFocusCache(nativeFocused)
+                case .timedOut:
+                    FocusTrace.log("  frontmost app didn't tell its focused window in \(lightSessionNativeFocusDeadline.ms)ms: going on without it")
+            }
+            let queried = ContinuousClock.now
             let focusBefore = focus
 
             await refreshModel_nonCancellable()
@@ -122,15 +128,20 @@ func runLightSession<T>(
             updateTrayText()
             SecureInputPanel.shared.refresh()
             if !event.isFocusFollowsMouse { try await layoutWorkspaces() }
+            let laidOut = ContinuousClock.now
             if focusBefore != focusAfter || syncRequest.isRequested {
                 syncFocusToMacOs(focusAfter)
             }
+            FocusTrace.log("  light session took \((ContinuousClock.now - start).ms)ms (native focus query \((queried - start).ms)ms, command and layout \((laidOut - queried).ms)ms)")
             if !event.isFocusFollowsMouse { scheduleCancellableCompleteRefreshSession(event) }
             schedulePersistentWorldSave()
             return result
         }
     }
 }
+
+/// See getNativeFocusedWindow(within:). Most apps answer in 1-3 ms
+private let lightSessionNativeFocusDeadline: Duration = .milliseconds(10)
 
 struct RunSessionGuard: Sendable {
     @MainActor
@@ -293,7 +304,7 @@ func layoutWorkspaces() async throws {
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitor.rect.topLeftCorner] ?? .bottomRightCorner
         for window in workspace.allLeafWindowsRecursive {
-            try await (window as! MacWindow).hideInCorner(corner) // todo as!
+            (window as! MacWindow).hideInCorner(corner) // todo as!
         }
     }
 }

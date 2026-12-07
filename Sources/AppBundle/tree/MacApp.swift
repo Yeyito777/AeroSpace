@@ -169,16 +169,87 @@ final class MacApp: AbstractApp {
         }
     }
 
-    func setAxFrame(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?) {
+    /// onlyIfChanged: check the frame first and leave the window alone if it's there already. A check is cheaper
+    /// for the app than a change (which also toggles AXEnhancedUserInterface), but it's one more round trip
+    func setAxFrame(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?, onlyIfChanged: Bool = false) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
         let retryLayout: @Sendable () -> () = { [pid] in retryLayoutAfterAxCooldown(pid: pid) }
         setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable, onAxCooldown: retryLayout) { [axApp, pid] window, job in
+            if onlyIfChanged && isFrameAlreadyApplied(
+                topLeft: topLeft == nil ? nil : window.get(Ax.topLeftCornerAttr),
+                size: size == nil ? nil : window.get(Ax.sizeAttr),
+                targetTopLeft: topLeft,
+                targetSize: size,
+            ) {
+                return
+            }
+            try job.checkCancellation()
             try disableAnimations(app: axApp.threadGuarded, job) {
                 try setFrame(window, topLeft, size, job)
             }
             // The app stopped answering while the frame was being changed
             if shouldSkipAxRequests(for: pid) { retryLayout() }
         }
+    }
+
+    /// One job on the app thread: record where the window is (unless it's recorded already) and park it in the
+    /// corner. See HiddenWindowPosition. onFirstHide gets the size of the window when its position is recorded
+    func hideInCorner(
+        _ windowId: UInt32,
+        _ position: HiddenWindowPosition,
+        _ plan: HideInCornerPlan,
+        onFirstHide: @Sendable @escaping (CGSize) -> (),
+    ) {
+        setFrameJobs.removeValue(forKey: windowId)?.cancel()
+        let retryLayout: @Sendable () -> () = { [pid] in retryLayoutAfterAxCooldown(pid: pid) }
+        setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable, onAxCooldown: retryLayout) { [axApp, pid] window, job in
+            var rect: Rect? = nil
+            if position.proportional == nil {
+                // The first hide (or the previous attempt failed): the window is still where the user sees it
+                guard let windowRect = try AppBundle.getAxRect(window: window, job: job) else {
+                    // The window stays where it is. The next layout tries again
+                    if shouldSkipAxRequests(for: pid) { retryLayout() }
+                    return
+                }
+                position.resolve(proportional: plan.unhiddenProportionalPosition(windowRect: windowRect), size: windowRect.size)
+                onFirstHide(windowRect.size)
+                rect = windowRect
+            }
+            try job.checkCancellation()
+            let size = rect?.size ?? (plan.corner == .bottomLeftCorner ? window.get(Ax.sizeAttr) : nil)
+            let target = plan.parkedTopLeft(windowSize: size)
+            // Already parked (laying out hidden windows again on every refresh only fixes apps that move them)
+            let current = rect?.topLeftCorner ?? window.get(Ax.topLeftCornerAttr)
+            if isFrameAlreadyApplied(topLeft: current, size: nil, targetTopLeft: target, targetSize: nil) { return }
+            try job.checkCancellation()
+            try disableAnimations(app: axApp.threadGuarded, job) {
+                try setFrame(window, target, nil, job)
+            }
+            if shouldSkipAxRequests(for: pid) { retryLayout() }
+        }
+    }
+
+    /// Brings a floating window back from the corner to where it was when it was hidden. If the hiding job never
+    /// recorded that, it never moved the window either: nothing to do
+    func unhideFloatingFromCorner(_ windowId: UInt32, _ position: HiddenWindowPosition, workspaceRect: Rect, fallbackSize: CGSize?) {
+        setFrameJobs.removeValue(forKey: windowId)?.cancel()
+        let retryLayout: @Sendable () -> () = { [pid] in retryLayoutAfterAxCooldown(pid: pid) }
+        setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable, onAxCooldown: retryLayout) { [axApp, pid] window, job in
+            guard let proportional = position.proportional else { return }
+            let topLeft = unhiddenFloatingTopLeft(
+                proportional: proportional,
+                workspaceRect: workspaceRect,
+                windowSize: position.size ?? fallbackSize,
+            )
+            try disableAnimations(app: axApp.threadGuarded, job) {
+                try setFrame(window, topLeft, nil, job)
+            }
+            if shouldSkipAxRequests(for: pid) { retryLayout() }
+        }
+    }
+
+    func cancelFrameJob(_ windowId: UInt32) {
+        setFrameJobs.removeValue(forKey: windowId)?.cancel()
     }
 
     func setAxFrameForTermination(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?) {
