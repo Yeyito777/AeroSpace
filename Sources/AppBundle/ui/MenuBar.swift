@@ -136,8 +136,16 @@ func shortcutGroup(label: some View, content: some View) -> some View {
     }
 }
 
+/// The menu is rebuilt whenever the tray text changes (every workspace switch). Asking Launch Services for the editor
+/// (and the file system for the config) each time costs the main thread milliseconds. A minute of staleness is harmless
+@MainActor
 func getTextEditorToOpenConfig() -> URL {
-    NSWorkspace.shared.urlForApplication(toOpen: findCustomConfigUrl().urlOrNil ?? defaultConfigUrl)?
+    if let cached = textEditorToOpenConfigCache, cached.date.distance(to: .now) < 60 { return cached.url }
+    let url = NSWorkspace.shared.urlForApplication(toOpen: findCustomConfigUrl().urlOrNil ?? defaultConfigUrl)?
         .takeIf { $0.lastPathComponent != "Xcode.app" } // Blacklist Xcode. It is too heavy to open plain text files
         ?? URL(filePath: "/System/Applications/TextEdit.app")
+    textEditorToOpenConfigCache = (url, .now)
+    return url
 }
+
+@MainActor private var textEditorToOpenConfigCache: (url: URL, date: Date)? = nil

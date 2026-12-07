@@ -366,6 +366,11 @@ final class MacApp: AbstractApp {
                 await app.destroy()
             }
         }
+        // Every registered app is refreshed: the watched ones, and the utility apps ("About this Mac" window,
+        // TouchID, and a lot of other utility windows) that end up in allAppsMap once one of their windows got focused.
+        // Of the other running processes, the watched ones are registered
+        let newWatchedApps = await newWatchedApps()
+        try checkCancellation()
         return try await withThrowingTaskGroup(of: (pid_t, [UInt32]).self, returning: [MacApp: [UInt32]].self) { group in
             func refreshTheApp(_ nsApp: NSRunningApplication) {
                 group.addTask { @Sendable @MainActor in
@@ -373,21 +378,12 @@ final class MacApp: AbstractApp {
                     return (nsApp.processIdentifier, try await app.refreshAndGetAliveWindowIds(frontmostAppBundleId: frontmostAppBundleId).alive)
                 }
             }
-            // Register new apps
-            for nsApp in NSWorkspace.shared.runningApplications {
-                try checkCancellation()
-                if isWatchedApp(nsApp) {
-                    refreshTheApp(nsApp)
-                }
-            }
             for (_, app) in MacApp.allAppsMap {
-                try checkCancellation()
-                // "About this Mac" window, TouchID, and a lot of other utility windows
-                // We don't monitor them actively as we do for regular apps, but if a window of one of those utility
-                // apps got focused it will end up in allAppsMap
-                if !isWatchedApp(app.nsApp) {
-                    refreshTheApp(app.nsApp)
-                }
+                refreshTheApp(app.nsApp)
+            }
+            // Register new apps
+            for nsApp in newWatchedApps where MacApp.allAppsMap[nsApp.processIdentifier] == nil {
+                refreshTheApp(nsApp)
             }
             var result: [MacApp: [UInt32]] = [:]
             for try await (pid, windowIds) in group {
@@ -560,6 +556,47 @@ final class MacApp: AbstractApp {
             try? body(window.ax, job)
         } ?? .cancelled
     }
+}
+
+/// Unregistered processes found not to be watched apps (~70 background processes) and when. A process can become a
+/// regular app later (an accessory app that opens a window), so the verdict is checked again after a while
+@MainActor private var unwatchedProcesses: [pid_t: ContinuousClock.Instant] = [:]
+private let unwatchedProcessRecheckInterval: Duration = .seconds(1)
+
+/// The running processes that aren't registered yet and that AeroSpace must watch. Asking a process for its activation
+/// policy is a synchronous round trip to Launch Services, ~0.1 ms, which the main thread doesn't wait for: a complete
+/// refresh runs on every click and every workspace switch
+@MainActor
+private func newWatchedApps() async -> [NSRunningApplication] {
+    let now = ContinuousClock.now
+    let running = NSWorkspace.shared.runningApplications.filter { MacApp.allAppsMap[$0.processIdentifier] == nil && $0.processIdentifier != myPid }
+    let runningPids = Set(running.map(\.processIdentifier))
+    unwatchedProcesses = unwatchedProcesses.filter { runningPids.contains($0.key) && now - $0.value < unwatchedProcessRecheckInterval }
+    let candidates = running.filter { unwatchedProcesses[$0.processIdentifier] == nil }
+    if candidates.isEmpty { return [] }
+    let watched: [Bool] = isUnitTest
+        ? candidates.map(isWatchedApp)
+        : await withCheckedContinuation { cont in
+            let boxed = UncheckedSendable(candidates)
+            DispatchQueue.global(qos: .userInitiated).async {
+                cont.resume(returning: boxed.value.map(isWatchedApp))
+            }
+        }
+    var result: [NSRunningApplication] = []
+    for (app, isWatched) in zip(candidates, watched) {
+        if isWatched {
+            result.append(app)
+        } else {
+            unwatchedProcesses[app.processIdentifier] = now
+        }
+    }
+    return result
+}
+
+/// NSRunningApplication is thread safe ("its properties are returned atomically")
+private struct UncheckedSendable<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
 }
 
 /// Apps whose windows are looked for in every complete refresh, not only once one of them is focused
