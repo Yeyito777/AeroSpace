@@ -12,22 +12,15 @@ final class HiddenWindowPosition: @unchecked Sendable {
     private let lock = NSLock()
     private var _proportional: CGPoint?
     private var _size: CGSize?
+    private var _parkedAt: CGPoint?
+    private var _previous: HiddenWindowPosition?
 
-    /// The record of the previous time the window was hidden. If the window is hidden again before the job that brings
-    /// it back ran (fast back and forth between workspaces), the new hiding job cancels that job and finds the window
-    /// still parked: the previous record is where it comes back to
-    let previous: HiddenWindowPosition?
-
+    /// previous: the record of the previous time the window was hidden. If the window is hidden again before the job
+    /// that brings it back ran (fast back and forth between workspaces), the jobs in between are cancelled and the
+    /// window is still where the previous hiding job parked it: the previous record is where it comes back to
     init(proportional: CGPoint? = nil, previous: HiddenWindowPosition? = nil) {
         _proportional = proportional
-        // Only one level is needed: a record that is resolved doesn't look at its previous one
-        self.previous = previous.flatMap { $0.proportional != nil ? HiddenWindowPosition(proportional: $0.proportional, size: $0.size) : nil }
-    }
-
-    private init(proportional: CGPoint?, size: CGSize?) {
-        _proportional = proportional
-        _size = size
-        previous = nil
+        _previous = previous
     }
 
     /// Top left corner of the window inside the rect of its monitor, in fractions of the monitor size. nil while the
@@ -35,12 +28,30 @@ final class HiddenWindowPosition: @unchecked Sendable {
     var proportional: CGPoint? { lock.withLock { _proportional } }
     /// The size of the window when it was hidden
     var size: CGSize? { lock.withLock { _size } }
+    /// Where the window actually is once parked. Not always where it was asked to go: macOS keeps a part of the window
+    /// on screen (e.g. it clamps the y of a window in the bottom corner)
+    var parkedAt: CGPoint? { lock.withLock { _parkedAt } }
 
     func resolve(proportional: CGPoint, size: CGSize) {
         lock.withLock {
             _proportional = proportional
             _size = size
+            _previous = nil // Not needed anymore. Keeps the chain of records short
         }
+    }
+
+    func markParked(at topLeft: CGPoint) {
+        lock.withLock { _parkedAt = topLeft }
+    }
+
+    /// The latest resolved record before this one
+    var resolvedPrevious: HiddenWindowPosition? {
+        var record = lock.withLock { _previous }
+        while let current = record {
+            if current.proportional != nil { return current }
+            record = current.lock.withLock { current._previous }
+        }
+        return nil
     }
 }
 
@@ -73,9 +84,11 @@ extension HideInCornerPlan {
 
     /// Resolves the record of a window that is at windowRect now
     func resolve(_ position: HiddenWindowPosition, windowRect: Rect) {
-        if isParkedInCorner(windowRect), let previous = position.previous?.proportional {
+        if let previous = position.resolvedPrevious, let proportional = previous.proportional,
+           previous.parkedAt.map({ isSamePoint($0, windowRect.topLeftCorner) }) == true
+        {
             // The window never came back from the previous time it was hidden
-            position.resolve(proportional: previous, size: position.previous?.size ?? windowRect.size)
+            position.resolve(proportional: proportional, size: previous.size ?? windowRect.size)
         } else {
             position.resolve(proportional: unhiddenProportionalPosition(windowRect: windowRect), size: windowRect.size)
         }
@@ -126,4 +139,8 @@ func isFrameAlreadyApplied(topLeft: CGPoint?, size: CGSize?, targetTopLeft: CGPo
         guard let size, abs(size.width - targetSize.width) < 0.5, abs(size.height - targetSize.height) < 0.5 else { return false }
     }
     return true
+}
+
+func isSamePoint(_ a: CGPoint, _ b: CGPoint) -> Bool {
+    abs(a.x - b.x) < 0.5 && abs(a.y - b.y) < 0.5
 }

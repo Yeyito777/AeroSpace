@@ -60,18 +60,33 @@ final class HiddenWindowPositionTest: XCTestCase {
     func testHiddenAgainBeforeComingBackKeepsThePreviousPosition() {
         let first = HiddenWindowPosition()
         first.resolve(proportional: CGPoint(x: 0.1, y: 0.25), size: CGSize(width: 200, height: 100))
+        // macOS clamped the parked window: it's not exactly where it was asked to go
+        first.markParked(at: CGPoint(x: 999, y: 754))
         let second = HiddenWindowPosition(previous: first)
         // The job that should have brought it back was cancelled: the window is still parked
-        plan(.bottomRightCorner).resolve(second, windowRect: Rect(topLeftX: 999, topLeftY: 799, width: 200, height: 100))
+        plan(.bottomRightCorner).resolve(second, windowRect: Rect(topLeftX: 999, topLeftY: 754, width: 200, height: 100))
         assertEquals(second.proportional, CGPoint(x: 0.1, y: 0.25))
         assertEquals(second.size, CGSize(width: 200, height: 100))
+    }
+
+    func testCancelledHidesInBetweenAreSkipped() {
+        let first = HiddenWindowPosition()
+        first.resolve(proportional: CGPoint(x: 0.1, y: 0.25), size: CGSize(width: 200, height: 100))
+        first.markParked(at: CGPoint(x: 999, y: 754))
+        let cancelled = HiddenWindowPosition(previous: first)
+        let third = HiddenWindowPosition(previous: cancelled)
+        XCTAssertTrue(third.resolvedPrevious === first)
+        plan(.bottomRightCorner).resolve(third, windowRect: Rect(topLeftX: 999, topLeftY: 754, width: 200, height: 100))
+        assertEquals(third.proportional, CGPoint(x: 0.1, y: 0.25))
+        XCTAssertNil(third.resolvedPrevious) // Resolved records drop the chain
     }
 
     func testHiddenAgainAfterComingBackUsesTheNewPosition() {
         let first = HiddenWindowPosition()
         first.resolve(proportional: CGPoint(x: 0.1, y: 0.25), size: CGSize(width: 200, height: 100))
+        first.markParked(at: CGPoint(x: 999, y: 754))
         let second = HiddenWindowPosition(previous: first)
-        // The user moved it meanwhile
+        // It came back and the user moved it meanwhile
         plan(.bottomRightCorner).resolve(second, windowRect: Rect(topLeftX: 500, topLeftY: 400, width: 200, height: 100))
         assertEquals(second.proportional, CGPoint(x: 0.5, y: 0.5))
     }

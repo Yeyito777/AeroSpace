@@ -219,12 +219,16 @@ final class MacApp: AbstractApp {
             let size = rect?.size ?? (plan.corner == .bottomLeftCorner ? window.get(Ax.sizeAttr) : nil)
             let target = plan.parkedTopLeft(windowSize: size)
             // Already parked (laying out hidden windows again on every refresh only fixes apps that move them)
-            let current = rect?.topLeftCorner ?? window.get(Ax.topLeftCornerAttr)
-            if isFrameAlreadyApplied(topLeft: current, size: nil, targetTopLeft: target, targetSize: nil) { return }
+            if let current = rect?.topLeftCorner ?? window.get(Ax.topLeftCornerAttr),
+               isSamePoint(current, target) || position.parkedAt.map({ isSamePoint($0, current) }) == true
+            {
+                return
+            }
             try job.checkCancellation()
             try disableAnimations(app: axApp.threadGuarded, job) {
                 try setFrame(window, target, nil, job)
             }
+            if let parkedAt = window.get(Ax.topLeftCornerAttr) { position.markParked(at: parkedAt) }
             if shouldSkipAxRequests(for: pid) { retryLayout() }
         }
     }
@@ -235,11 +239,22 @@ final class MacApp: AbstractApp {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
         let retryLayout: @Sendable () -> () = { [pid] in retryLayoutAfterAxCooldown(pid: pid) }
         setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable, onAxCooldown: retryLayout) { [axApp, pid] window, job in
-            guard let proportional = position.proportional else { return }
+            let record: HiddenWindowPosition
+            if position.proportional != nil {
+                record = position
+            } else {
+                // The hiding job was cancelled before it ran (fast back and forth). The window is either where the user
+                // left it (nothing to do) or still where an earlier hiding job parked it
+                guard let previous = position.resolvedPrevious, let parkedAt = previous.parkedAt,
+                      let current = window.get(Ax.topLeftCornerAttr), isSamePoint(current, parkedAt)
+                else { return }
+                record = previous
+            }
+            guard let proportional = record.proportional else { return }
             let topLeft = unhiddenFloatingTopLeft(
                 proportional: proportional,
                 workspaceRect: workspaceRect,
-                windowSize: position.size ?? fallbackSize,
+                windowSize: record.size ?? fallbackSize,
             )
             try disableAnimations(app: axApp.threadGuarded, job) {
                 try setFrame(window, topLeft, nil, job)
