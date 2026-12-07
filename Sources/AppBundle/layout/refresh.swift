@@ -41,13 +41,26 @@ func scheduleCancellableCompleteRefreshSession(
     )
     if windowDetectionScheduler.deferCompleteRefreshIfDetecting(request) { return }
     activeRefreshTask?.cancel()
+    let delay = completeRefreshCoalescingDelay(event)
     activeRefreshTask = Task.startUnstructured { @MainActor in
+        if let delay { try await Task.sleep(for: delay) }
         try checkCancellation()
         await runHeavyCompleteRefreshSession(
             event,
             assumeCancellable: true,
             optimisticallyPreLayoutWorkspaces: optimisticallyPreLayoutWorkspaces,
         )
+    }
+}
+
+/// A complete refresh asks every app for its windows and lays out every window again. Clicks (a game gets plenty) and
+/// window moves (every window that a layout moves reports one) come in bursts: one refresh after the burst does. A
+/// scheduled refresh replaces the previous one, so the delay starts again with every event of the burst
+func completeRefreshCoalescingDelay(_ event: RefreshSessionEvent) -> Duration? {
+    switch event {
+        case .globalObserverLeftMouseUp: .milliseconds(50)
+        case .ax(let notif) where notif == kAXMovedNotification || notif == kAXResizedNotification: .milliseconds(50)
+        default: nil
     }
 }
 
@@ -68,6 +81,11 @@ func runHeavyCompleteRefreshSession(
     defer { signposter.endInterval(#function, state) }
     if !TrayMenuModel.shared.isEnabled { return }
     FocusTrace.log("complete refresh: \(event), frontmost \(frontmostAppTraceDescription)")
+    let start = ContinuousClock.now
+    defer {
+        let duration = ContinuousClock.now - start
+        if duration > .milliseconds(30) { FocusTrace.log("  complete refresh (\(event)) took \(duration.ms)ms") }
+    }
     let res = await Result {
         try await $refreshSessionEvent.withValue(event) {
             let nativeFocused = try await getNativeFocusedWindow(.cancellable)
