@@ -15,6 +15,9 @@ enum GlobalObserver {
         Task.startUnstructured { @MainActor in
             if !TrayMenuModel.shared.isEnabled { return }
             FocusTrace.log("notification \(notifName.replacingOccurrences(of: "NSWorkspace", with: "")) \(notifAppName ?? "-") pid \(activatedAppPid ?? 0)")
+            if notifName == NSWorkspace.didLaunchApplicationNotification.rawValue {
+                requestProcessScan()
+            }
             if notifName == NSWorkspace.didActivateApplicationNotification.rawValue {
                 if let activatedAppPid {
                     noteNativeAppActivation(appPid: activatedAppPid)

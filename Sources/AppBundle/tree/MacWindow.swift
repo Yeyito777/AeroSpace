@@ -5,7 +5,12 @@ final class MacWindow: Window {
     let macApp: MacApp
     /// Order of registration. See isDeadAfterWindowsSnapshot
     let registrationIndex: UInt64
-    private var prevUnhiddenProportionalPositionInsideWorkspaceRect: CGPoint?
+    /// Not nil while the window is hidden in the corner
+    private var hiddenPosition: HiddenWindowPosition?
+    /// See HiddenWindowPosition.previous
+    private var lastUnhiddenPosition: HiddenWindowPosition?
+    /// The frame of the last setAxFrame. nil once the window was moved by other means (hidden)
+    private var lastRequestedFrame: RequestedFrame?
 
     @MainActor
     private init(_ id: UInt32, _ actor: MacApp, lastFloatingSize: CGSize?, parent: NonLeafTreeNodeObject, adaptiveWeight: CGFloat, index: Int) {
@@ -153,70 +158,46 @@ final class MacWindow: Window {
     }
 
     // todo it's part of the window layout and should be moved to layoutRecursive.swift
+    /// Parks the window in the corner without waiting for its app. See HiddenWindowPosition
     @MainActor
-    func hideInCorner(_ corner: OptimalHideCorner) async throws {
+    func hideInCorner(_ corner: OptimalHideCorner) {
         guard let nodeMonitor else { return }
-        // Don't accidentally override prevUnhiddenEmulationPosition in case of subsequent `hideInCorner` calls
-        if !isHiddenInCorner {
-            guard let windowRect = try await getAxRect(.cancellable) else {
-                if shouldSkipAxRequests(for: macApp.pid) { retryLayoutAfterAxCooldown(pid: macApp.pid) }
-                return
-            }
-            // Check for isHiddenInCorner for the second time because of the suspension point above
-            if !isHiddenInCorner {
-                let topLeftCorner = windowRect.topLeftCorner
-                let monitorRect = windowRect.center.monitorApproximation.rect // Similar to layoutFloatingWindow. Non idempotent
-                // A previous AeroSpace instance might have left the window in the corner (restart, crash).
-                // The corner is not where the window should come back to
-                let absolutePoint = isParkedInCorner(windowRect, nodeMonitor)
-                    ? CGPoint(x: (monitorRect.width - windowRect.width) / 2, y: (monitorRect.height - windowRect.height) / 2)
-                    : topLeftCorner - monitorRect.topLeftCorner
-                prevUnhiddenProportionalPositionInsideWorkspaceRect =
-                    CGPoint(x: absolutePoint.x / monitorRect.width, y: absolutePoint.y / monitorRect.height)
-                if isFloating {
-                    lastFloatingSize = windowRect.size
+        let position: HiddenWindowPosition
+        if let hiddenPosition {
+            position = hiddenPosition
+        } else {
+            position = HiddenWindowPosition(previous: lastUnhiddenPosition)
+            hiddenPosition = position
+        }
+        lastRequestedFrame = nil // The next layout of the window must move it out of the corner
+        let plan = HideInCornerPlan(
+            corner: corner,
+            monitorVisibleRect: nodeMonitor.visibleRect,
+            monitorRects: monitors.map(\.rect),
+            isZoom: macApp.appId == .zoom,
+        )
+        let windowId = windowId
+        macApp.hideInCorner(windowId, position, plan) { size in
+            Task.startUnstructured { @MainActor in
+                if let window = MacWindow.allWindowsMap[windowId], window.hiddenPosition === position, window.isFloating {
+                    window.lastFloatingSize = size
                 }
             }
         }
-        let p: CGPoint
-        switch corner {
-            case .bottomLeftCorner:
-                guard let s = try await getAxSize(.cancellable) else { fallthrough }
-                // Zoom will jump off if you do one pixel offset https://github.com/nikitabobko/AeroSpace/issues/527
-                // todo this ad hoc won't be necessary once I implement optimization suggested by Zalim
-                let onePixelOffset = macApp.appId == .zoom ? .zero : CGPoint(x: 1, y: -1)
-                p = nodeMonitor.visibleRect.bottomLeftCorner + onePixelOffset + CGPoint(x: -s.width, y: 0)
-            case .bottomRightCorner:
-                // Zoom will jump off if you do one pixel offset https://github.com/nikitabobko/AeroSpace/issues/527
-                // todo this ad hoc won't be necessary once I implement optimization suggested by Zalim
-                let onePixelOffset = macApp.appId == .zoom ? .zero : CGPoint(x: 1, y: 1)
-                p = nodeMonitor.visibleRect.bottomRightCorner - onePixelOffset
-        }
-        setAxFrame(p, nil)
-    }
-
-    @MainActor
-    private func isParkedInCorner(_ windowRect: Rect, _ monitor: Monitor) -> Bool {
-        let visibleRect = monitor.visibleRect
-        let parkedPositions = [
-            visibleRect.bottomRightCorner - CGPoint(x: 1, y: 1),
-            visibleRect.bottomLeftCorner + CGPoint(x: 1 - windowRect.width, y: -1),
-        ]
-        return parkedPositions.contains { ($0 - windowRect.topLeftCorner).vectorLength <= 2 }
     }
 
     /// See FrozenWindow.unhiddenProportionalPosition
-    var unhiddenProportionalPosition: CGPoint? { prevUnhiddenProportionalPositionInsideWorkspaceRect }
+    var unhiddenProportionalPosition: CGPoint? { hiddenPosition?.proportional }
 
     /// Restores the hidden in corner state of the window that the previous AeroSpace instance hid
     @MainActor
     func restoreHiddenInCorner(unhiddenProportionalPosition: CGPoint) {
-        prevUnhiddenProportionalPositionInsideWorkspaceRect = unhiddenProportionalPosition
+        hiddenPosition = HiddenWindowPosition(proportional: unhiddenProportionalPosition)
     }
 
     @MainActor
     func unhideFromCorner() {
-        guard let prevUnhiddenProportionalPositionInsideWorkspaceRect else { return }
+        guard let hiddenPosition else { return }
         guard let nodeWorkspace else { return } // hiding only makes sense for workspace windows
         guard let parent else { return }
 
@@ -224,26 +205,27 @@ final class MacWindow: Window {
             // Just a small optimization to avoid unnecessary AX calls for non floating windows
             // Tiling windows should be unhidden with layoutRecursive anyway
             case .floatingWindow:
-                let workspaceRect = nodeWorkspace.workspaceMonitor.rect
-                var newX = workspaceRect.topLeftX + workspaceRect.width * prevUnhiddenProportionalPositionInsideWorkspaceRect.x
-                var newY = workspaceRect.topLeftY + workspaceRect.height * prevUnhiddenProportionalPositionInsideWorkspaceRect.y
-                // todo we probably should replace lastFloatingSize with proper floating window sizing
-                // https://github.com/nikitabobko/AeroSpace/issues/1519
-                let windowWidth = lastFloatingSize?.width ?? 0
-                let windowHeight = lastFloatingSize?.height ?? 0
-                newX = newX.coerce(in: workspaceRect.minX ... max(workspaceRect.minX, workspaceRect.maxX - windowWidth))
-                newY = newY.coerce(in: workspaceRect.minY ... max(workspaceRect.minY, workspaceRect.maxY - windowHeight))
-
-                setAxFrame(CGPoint(x: newX, y: newY), nil)
+                if let size = hiddenPosition.size { lastFloatingSize = size }
+                lastRequestedFrame = nil
+                macApp.unhideFloatingFromCorner(
+                    windowId,
+                    hiddenPosition,
+                    workspaceRect: nodeWorkspace.workspaceMonitor.rect,
+                    fallbackSize: lastFloatingSize,
+                )
             case .macosNativeFullscreenWindow, .macosNativeHiddenAppWindow, .macosNativeMinimizedWindow,
-                 .macosPopupWindow, .tiling, .rootTilingContainer, .shimContainerRelation: break
+                 .macosPopupWindow, .tiling, .rootTilingContainer, .shimContainerRelation:
+                // The hiding job may still be waiting for the app. The window stays where it is (tiling windows are
+                // laid out right after)
+                macApp.cancelFrameJob(windowId)
         }
 
-        self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
+        self.hiddenPosition = nil
+        lastUnhiddenPosition = hiddenPosition
     }
 
     override var isHiddenInCorner: Bool {
-        prevUnhiddenProportionalPositionInsideWorkspaceRect != nil
+        hiddenPosition != nil
     }
 
     override func getAxSize(_ cm: CancellationMode) async throws -> CGSize? {
@@ -251,12 +233,23 @@ final class MacWindow: Window {
     }
 
     override func setAxFrame(_ topLeft: CGPoint?, _ size: CGSize?) {
-        macApp.setAxFrame(windowId, topLeft, size)
+        // Every refresh lays out every window again. When the frame is the one requested last time, the window is
+        // most likely there already: the job checks and leaves the app alone. Otherwise it moves the window right
+        // away, so a switch doesn't pay for a check
+        let frame = RequestedFrame(topLeft: topLeft, size: size)
+        let isRepeated = lastRequestedFrame == frame
+        lastRequestedFrame = frame
+        macApp.setAxFrame(windowId, topLeft, size, onlyIfChanged: isRepeated)
     }
 
     override func getAxRect(_ cm: CancellationMode) async throws -> Rect? {
         try await macApp.getAxRect(windowId, cm)
     }
+}
+
+private struct RequestedFrame: Equatable {
+    let topLeft: CGPoint?
+    let size: CGSize?
 }
 
 extension Window {

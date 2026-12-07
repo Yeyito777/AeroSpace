@@ -26,13 +26,21 @@ enum FocusTrace {
             }
         }
         if !isEnabled { return }
-        let time = Date.now.formatted(Date.ISO8601FormatStyle(timeZone: .current).time(includingFractionalSeconds: true))
-        guard let handle = FileHandle(forWritingAtPath: path) else { return }
-        defer { try? handle.close() }
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: Data("\(time) \(message())\n".utf8))
+        let date = Date.now
+        let message = message()
+        let path = path
+        // The main thread handles hotkeys: it doesn't wait for the disk
+        writeQueue.async {
+            let time = date.formatted(Date.ISO8601FormatStyle(timeZone: .current).time(includingFractionalSeconds: true))
+            guard let handle = FileHandle(forWritingAtPath: path) else { return }
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data("\(time) \(message)\n".utf8))
+        }
     }
 }
+
+private let writeQueue = DispatchQueue(label: "AeroSpace focus.log", qos: .utility)
 
 extension Window {
     @MainActor var traceDescription: String {

@@ -169,16 +169,102 @@ final class MacApp: AbstractApp {
         }
     }
 
-    func setAxFrame(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?) {
+    /// onlyIfChanged: check the frame first and leave the window alone if it's there already. A check is cheaper
+    /// for the app than a change (which also toggles AXEnhancedUserInterface), but it's one more round trip
+    func setAxFrame(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?, onlyIfChanged: Bool = false) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
         let retryLayout: @Sendable () -> () = { [pid] in retryLayoutAfterAxCooldown(pid: pid) }
         setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable, onAxCooldown: retryLayout) { [axApp, pid] window, job in
+            if onlyIfChanged && isFrameAlreadyApplied(
+                topLeft: topLeft == nil ? nil : window.get(Ax.topLeftCornerAttr),
+                size: size == nil ? nil : window.get(Ax.sizeAttr),
+                targetTopLeft: topLeft,
+                targetSize: size,
+            ) {
+                return
+            }
+            try job.checkCancellation()
             try disableAnimations(app: axApp.threadGuarded, job) {
                 try setFrame(window, topLeft, size, job)
             }
             // The app stopped answering while the frame was being changed
             if shouldSkipAxRequests(for: pid) { retryLayout() }
         }
+    }
+
+    /// One job on the app thread: record where the window is (unless it's recorded already) and park it in the
+    /// corner. See HiddenWindowPosition. onFirstHide gets the size of the window when its position is recorded
+    func hideInCorner(
+        _ windowId: UInt32,
+        _ position: HiddenWindowPosition,
+        _ plan: HideInCornerPlan,
+        onFirstHide: @Sendable @escaping (CGSize) -> (),
+    ) {
+        setFrameJobs.removeValue(forKey: windowId)?.cancel()
+        let retryLayout: @Sendable () -> () = { [pid] in retryLayoutAfterAxCooldown(pid: pid) }
+        setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable, onAxCooldown: retryLayout) { [axApp, pid] window, job in
+            var rect: Rect? = nil
+            if position.proportional == nil {
+                // The first hide (or the previous attempt failed): the window is still where the user sees it
+                guard let windowRect = try AppBundle.getAxRect(window: window, job: job) else {
+                    // The window stays where it is. The next layout tries again
+                    if shouldSkipAxRequests(for: pid) { retryLayout() }
+                    return
+                }
+                plan.resolve(position, windowRect: windowRect)
+                if let size = position.size { onFirstHide(size) }
+                rect = windowRect
+            }
+            try job.checkCancellation()
+            let size = rect?.size ?? (plan.corner == .bottomLeftCorner ? window.get(Ax.sizeAttr) : nil)
+            let target = plan.parkedTopLeft(windowSize: size)
+            // Already parked (laying out hidden windows again on every refresh only fixes apps that move them)
+            if let current = rect?.topLeftCorner ?? window.get(Ax.topLeftCornerAttr),
+               isSamePoint(current, target) || position.parkedAt.map({ isSamePoint($0, current) }) == true
+            {
+                return
+            }
+            try job.checkCancellation()
+            try disableAnimations(app: axApp.threadGuarded, job) {
+                try setFrame(window, target, nil, job)
+            }
+            if let parkedAt = window.get(Ax.topLeftCornerAttr) { position.markParked(at: parkedAt) }
+            if shouldSkipAxRequests(for: pid) { retryLayout() }
+        }
+    }
+
+    /// Brings a floating window back from the corner to where it was when it was hidden. If the hiding job never
+    /// recorded that, it never moved the window either: nothing to do
+    func unhideFloatingFromCorner(_ windowId: UInt32, _ position: HiddenWindowPosition, workspaceRect: Rect, fallbackSize: CGSize?) {
+        setFrameJobs.removeValue(forKey: windowId)?.cancel()
+        let retryLayout: @Sendable () -> () = { [pid] in retryLayoutAfterAxCooldown(pid: pid) }
+        setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable, onAxCooldown: retryLayout) { [axApp, pid] window, job in
+            let record: HiddenWindowPosition
+            if position.proportional != nil {
+                record = position
+            } else {
+                // The hiding job was cancelled before it ran (fast back and forth). The window is either where the user
+                // left it (nothing to do) or still where an earlier hiding job parked it
+                guard let previous = position.resolvedPrevious, let parkedAt = previous.parkedAt,
+                      let current = window.get(Ax.topLeftCornerAttr), isSamePoint(current, parkedAt)
+                else { return }
+                record = previous
+            }
+            guard let proportional = record.proportional else { return }
+            let topLeft = unhiddenFloatingTopLeft(
+                proportional: proportional,
+                workspaceRect: workspaceRect,
+                windowSize: record.size ?? fallbackSize,
+            )
+            try disableAnimations(app: axApp.threadGuarded, job) {
+                try setFrame(window, topLeft, nil, job)
+            }
+            if shouldSkipAxRequests(for: pid) { retryLayout() }
+        }
+    }
+
+    func cancelFrameJob(_ windowId: UInt32) {
+        setFrameJobs.removeValue(forKey: windowId)?.cancel()
     }
 
     func setAxFrameForTermination(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?) {
@@ -295,6 +381,11 @@ final class MacApp: AbstractApp {
                 await app.destroy()
             }
         }
+        // Every registered app is refreshed: the watched ones, and the utility apps ("About this Mac" window,
+        // TouchID, and a lot of other utility windows) that end up in allAppsMap once one of their windows got focused.
+        // Of the other running processes, the watched ones are registered
+        let newWatchedApps = await newWatchedApps()
+        try checkCancellation()
         return try await withThrowingTaskGroup(of: (pid_t, [UInt32]).self, returning: [MacApp: [UInt32]].self) { group in
             func refreshTheApp(_ nsApp: NSRunningApplication) {
                 group.addTask { @Sendable @MainActor in
@@ -302,21 +393,12 @@ final class MacApp: AbstractApp {
                     return (nsApp.processIdentifier, try await app.refreshAndGetAliveWindowIds(frontmostAppBundleId: frontmostAppBundleId).alive)
                 }
             }
-            // Register new apps
-            for nsApp in NSWorkspace.shared.runningApplications {
-                try checkCancellation()
-                if isWatchedApp(nsApp) {
-                    refreshTheApp(nsApp)
-                }
-            }
             for (_, app) in MacApp.allAppsMap {
-                try checkCancellation()
-                // "About this Mac" window, TouchID, and a lot of other utility windows
-                // We don't monitor them actively as we do for regular apps, but if a window of one of those utility
-                // apps got focused it will end up in allAppsMap
-                if !isWatchedApp(app.nsApp) {
-                    refreshTheApp(app.nsApp)
-                }
+                refreshTheApp(app.nsApp)
+            }
+            // Register new apps
+            for nsApp in newWatchedApps where MacApp.allAppsMap[nsApp.processIdentifier] == nil {
+                refreshTheApp(nsApp)
             }
             var result: [MacApp: [UInt32]] = [:]
             for try await (pid, windowIds) in group {
@@ -489,6 +571,56 @@ final class MacApp: AbstractApp {
             try? body(window.ax, job)
         } ?? .cancelled
     }
+}
+
+@MainActor private var lastProcessScan: ContinuousClock.Instant? = nil
+private let processScanInterval: Duration = .seconds(1)
+/// Watched apps that a scan found and that aren't registered yet. They stay until they are (a refresh can be cancelled,
+/// and the AX endpoint of a launching app may not be ready yet) or until they quit
+@MainActor private var pendingWatchedApps: [pid_t: NSRunningApplication] = [:]
+
+/// An app launched: the next complete refresh scans the running processes. See newWatchedApps
+@MainActor func requestProcessScan() {
+    lastProcessScan = nil
+}
+
+/// The running processes that aren't registered yet and that AeroSpace must watch.
+///
+/// Every property of NSRunningApplication, even processIdentifier, can be a synchronous round trip to Launch Services
+/// (~0.1-0.3 ms), and there are ~80 running processes. A complete refresh runs on every click and workspace switch,
+/// and the main thread handles the hotkeys. So the processes are scanned off the main thread, at most once a second
+/// (an accessory app that turns into a regular one is found within a second), and at once after an app launch.
+/// Registered apps don't depend on the scan
+@MainActor
+private func newWatchedApps() async -> [NSRunningApplication] {
+    let now = ContinuousClock.now
+    if lastProcessScan.map({ now - $0 >= processScanInterval }) ?? true {
+        lastProcessScan = now
+        let registeredPids = Set(MacApp.allAppsMap.keys)
+        let found: [NSRunningApplication]
+        if isUnitTest {
+            found = NSWorkspace.shared.runningApplications.filter { !registeredPids.contains($0.processIdentifier) && isWatchedApp($0) }
+        } else {
+            found = await withCheckedContinuation { (cont: CheckedContinuation<UncheckedSendable<[NSRunningApplication]>, Never>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let apps = NSWorkspace.shared.runningApplications.filter {
+                        let pid = $0.processIdentifier
+                        return pid != myPid && !registeredPids.contains(pid) && isWatchedApp($0)
+                    }
+                    cont.resume(returning: UncheckedSendable(apps))
+                }
+            }.value
+        }
+        for app in found { pendingWatchedApps[app.processIdentifier] = app }
+    }
+    pendingWatchedApps = pendingWatchedApps.filter { MacApp.allAppsMap[$0.key] == nil && !$0.value.isTerminated }
+    return Array(pendingWatchedApps.values)
+}
+
+/// NSRunningApplication is thread safe ("its properties are returned atomically")
+private struct UncheckedSendable<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
 }
 
 /// Apps whose windows are looked for in every complete refresh, not only once one of them is focused

@@ -70,29 +70,42 @@ private struct LayoutContext {
 extension Window {
     @MainActor
     fileprivate func layoutFloatingWindow(_ context: LayoutContext) async throws {
-        let workspace = context.workspace
-        let windowRect = try await getAxRect(.cancellable) // Probably not idempotent
-        let currentMonitor = windowRect?.center.monitorApproximation
-        if let currentMonitor, let windowRect, workspace != currentMonitor.activeWorkspace {
-            let windowTopLeftCorner = windowRect.topLeftCorner
-            let xProportion = (windowTopLeftCorner.x - currentMonitor.visibleRect.topLeftX) / currentMonitor.visibleRect.width
-            let yProportion = (windowTopLeftCorner.y - currentMonitor.visibleRect.topLeftY) / currentMonitor.visibleRect.height
-
-            let workspaceRect = workspace.workspaceMonitor.visibleRect
-            var newX = workspaceRect.topLeftX + xProportion * workspaceRect.width
-            var newY = workspaceRect.topLeftY + yProportion * workspaceRect.height
-
-            let windowWidth = windowRect.width
-            let windowHeight = windowRect.height
-            newX = newX.coerce(in: workspaceRect.minX ... max(workspaceRect.minX, workspaceRect.maxX - windowWidth))
-            newY = newY.coerce(in: workspaceRect.minY ... max(workspaceRect.minY, workspaceRect.maxY - windowHeight))
-
-            setAxFrame(CGPoint(x: newX, y: newY), nil)
+        // A floating window that was moved to a workspace of another monitor must follow it. Only possible with several
+        // monitors. Don't hold the layout (and the workspace switch) until the app tells where the window is
+        if monitors.count > 1 {
+            let windowId = windowId
+            let workspace = context.workspace
+            Task.startUnstructured { @MainActor in
+                guard let window = Window.get(byId: windowId), let windowRect = try? await window.getAxRect(.cancellable) else { return }
+                // The world could change while the app was answering
+                guard window.nodeWorkspace == workspace, workspace.isVisible, !window.isHiddenInCorner, window.isFloating else { return }
+                window.moveFloatingWindowToItsWorkspaceMonitor(windowRect, workspace)
+            }
         }
         if isFullscreen {
             layoutFullscreen(context)
             isFullscreen = false
         }
+    }
+
+    @MainActor
+    private func moveFloatingWindowToItsWorkspaceMonitor(_ windowRect: Rect, _ workspace: Workspace) {
+        let currentMonitor = windowRect.center.monitorApproximation
+        if workspace == currentMonitor.activeWorkspace { return }
+        let windowTopLeftCorner = windowRect.topLeftCorner
+        let xProportion = (windowTopLeftCorner.x - currentMonitor.visibleRect.topLeftX) / currentMonitor.visibleRect.width
+        let yProportion = (windowTopLeftCorner.y - currentMonitor.visibleRect.topLeftY) / currentMonitor.visibleRect.height
+
+        let workspaceRect = workspace.workspaceMonitor.visibleRect
+        var newX = workspaceRect.topLeftX + xProportion * workspaceRect.width
+        var newY = workspaceRect.topLeftY + yProportion * workspaceRect.height
+
+        let windowWidth = windowRect.width
+        let windowHeight = windowRect.height
+        newX = newX.coerce(in: workspaceRect.minX ... max(workspaceRect.minX, workspaceRect.maxX - windowWidth))
+        newY = newY.coerce(in: workspaceRect.minY ... max(workspaceRect.minY, workspaceRect.maxY - windowHeight))
+
+        setAxFrame(CGPoint(x: newX, y: newY), nil)
     }
 
     @MainActor

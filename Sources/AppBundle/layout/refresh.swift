@@ -41,13 +41,26 @@ func scheduleCancellableCompleteRefreshSession(
     )
     if windowDetectionScheduler.deferCompleteRefreshIfDetecting(request) { return }
     activeRefreshTask?.cancel()
+    let delay = completeRefreshCoalescingDelay(event)
     activeRefreshTask = Task.startUnstructured { @MainActor in
+        if let delay { try await Task.sleep(for: delay) }
         try checkCancellation()
         await runHeavyCompleteRefreshSession(
             event,
             assumeCancellable: true,
             optimisticallyPreLayoutWorkspaces: optimisticallyPreLayoutWorkspaces,
         )
+    }
+}
+
+/// A complete refresh asks every app for its windows and lays out every window again. Clicks (a game gets plenty) and
+/// window moves (every window that a layout moves reports one) come in bursts: one refresh after the burst does. A
+/// scheduled refresh replaces the previous one, so the delay starts again with every event of the burst
+func completeRefreshCoalescingDelay(_ event: RefreshSessionEvent) -> Duration? {
+    switch event {
+        case .globalObserverLeftMouseUp: .milliseconds(50)
+        case .ax(let notif) where notif == kAXMovedNotification || notif == kAXResizedNotification: .milliseconds(50)
+        default: nil
     }
 }
 
@@ -68,6 +81,11 @@ func runHeavyCompleteRefreshSession(
     defer { signposter.endInterval(#function, state) }
     if !TrayMenuModel.shared.isEnabled { return }
     FocusTrace.log("complete refresh: \(event), frontmost \(frontmostAppTraceDescription)")
+    let start = ContinuousClock.now
+    defer {
+        let duration = ContinuousClock.now - start
+        if duration > .milliseconds(30) { FocusTrace.log("  complete refresh (\(event)) took \(duration.ms)ms") }
+    }
     let res = await Result {
         try await $refreshSessionEvent.withValue(event) {
             let nativeFocused = try await getNativeFocusedWindow(.cancellable)
@@ -105,12 +123,18 @@ func runLightSession<T>(
     activeRefreshTask?.cancel() // Give priority to runSession
     activeRefreshTask = nil
     FocusTrace.log("light session: \(event), frontmost \(frontmostAppTraceDescription)")
+    let start = ContinuousClock.now
     let syncRequest = NativeFocusSyncRequest()
     return try await $nativeFocusSyncRequest.withValue(syncRequest) {
         try await $refreshSessionEvent.withValue(event) {
-            let nativeFocused = try await getNativeFocusedWindow(.cancellable)
-            if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
-            updateFocusCache(nativeFocused)
+            switch await getNativeFocusedWindow(within: lightSessionNativeFocusDeadline) {
+                case .answered(let nativeFocused):
+                    if let nativeFocused { try await debugWindowsIfRecording(nativeFocused, .cancellable) }
+                    updateFocusCache(nativeFocused)
+                case .timedOut:
+                    FocusTrace.log("  frontmost app didn't tell its focused window in \(lightSessionNativeFocusDeadline.ms)ms: going on without it")
+            }
+            let queried = ContinuousClock.now
             let focusBefore = focus
 
             await refreshModel_nonCancellable()
@@ -122,15 +146,20 @@ func runLightSession<T>(
             updateTrayText()
             SecureInputPanel.shared.refresh()
             if !event.isFocusFollowsMouse { try await layoutWorkspaces() }
+            let laidOut = ContinuousClock.now
             if focusBefore != focusAfter || syncRequest.isRequested {
                 syncFocusToMacOs(focusAfter)
             }
+            FocusTrace.log("  light session took \((ContinuousClock.now - start).ms)ms (native focus query \((queried - start).ms)ms, command and layout \((laidOut - queried).ms)ms)")
             if !event.isFocusFollowsMouse { scheduleCancellableCompleteRefreshSession(event) }
             schedulePersistentWorldSave()
             return result
         }
     }
 }
+
+/// See getNativeFocusedWindow(within:). Most apps answer in 1-3 ms
+private let lightSessionNativeFocusDeadline: Duration = .milliseconds(10)
 
 struct RunSessionGuard: Sendable {
     @MainActor
@@ -293,7 +322,7 @@ func layoutWorkspaces() async throws {
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitor.rect.topLeftCorner] ?? .bottomRightCorner
         for window in workspace.allLeafWindowsRecursive {
-            try await (window as! MacWindow).hideInCorner(corner) // todo as!
+            (window as! MacWindow).hideInCorner(corner) // todo as!
         }
     }
 }
