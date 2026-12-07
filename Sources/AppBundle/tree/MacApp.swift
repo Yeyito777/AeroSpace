@@ -211,8 +211,8 @@ final class MacApp: AbstractApp {
                     if shouldSkipAxRequests(for: pid) { retryLayout() }
                     return
                 }
-                position.resolve(proportional: plan.unhiddenProportionalPosition(windowRect: windowRect), size: windowRect.size)
-                onFirstHide(windowRect.size)
+                plan.resolve(position, windowRect: windowRect)
+                if let size = position.size { onFirstHide(size) }
                 rect = windowRect
             }
             try job.checkCancellation()
@@ -560,6 +560,9 @@ final class MacApp: AbstractApp {
 
 @MainActor private var lastProcessScan: ContinuousClock.Instant? = nil
 private let processScanInterval: Duration = .seconds(1)
+/// Watched apps that a scan found and that aren't registered yet. They stay until they are (a refresh can be cancelled,
+/// and the AX endpoint of a launching app may not be ready yet) or until they quit
+@MainActor private var pendingWatchedApps: [pid_t: NSRunningApplication] = [:]
 
 /// An app launched: the next complete refresh scans the running processes. See newWatchedApps
 @MainActor func requestProcessScan() {
@@ -576,20 +579,27 @@ private let processScanInterval: Duration = .seconds(1)
 @MainActor
 private func newWatchedApps() async -> [NSRunningApplication] {
     let now = ContinuousClock.now
-    if let lastProcessScan, now - lastProcessScan < processScanInterval { return [] }
-    lastProcessScan = now
-    let registeredPids = Set(MacApp.allAppsMap.keys)
-    if isUnitTest { return NSWorkspace.shared.runningApplications.filter { !registeredPids.contains($0.processIdentifier) && isWatchedApp($0) } }
-    let found: UncheckedSendable<[NSRunningApplication]> = await withCheckedContinuation { cont in
-        DispatchQueue.global(qos: .userInitiated).async {
-            let apps = NSWorkspace.shared.runningApplications.filter {
-                let pid = $0.processIdentifier
-                return pid != myPid && !registeredPids.contains(pid) && isWatchedApp($0)
-            }
-            cont.resume(returning: UncheckedSendable(apps))
+    if lastProcessScan.map({ now - $0 >= processScanInterval }) ?? true {
+        lastProcessScan = now
+        let registeredPids = Set(MacApp.allAppsMap.keys)
+        let found: [NSRunningApplication]
+        if isUnitTest {
+            found = NSWorkspace.shared.runningApplications.filter { !registeredPids.contains($0.processIdentifier) && isWatchedApp($0) }
+        } else {
+            found = await withCheckedContinuation { (cont: CheckedContinuation<UncheckedSendable<[NSRunningApplication]>, Never>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let apps = NSWorkspace.shared.runningApplications.filter {
+                        let pid = $0.processIdentifier
+                        return pid != myPid && !registeredPids.contains(pid) && isWatchedApp($0)
+                    }
+                    cont.resume(returning: UncheckedSendable(apps))
+                }
+            }.value
         }
+        for app in found { pendingWatchedApps[app.processIdentifier] = app }
     }
-    return found.value
+    pendingWatchedApps = pendingWatchedApps.filter { MacApp.allAppsMap[$0.key] == nil && !$0.value.isTerminated }
+    return Array(pendingWatchedApps.values)
 }
 
 /// NSRunningApplication is thread safe ("its properties are returned atomically")

@@ -56,4 +56,23 @@ final class HiddenWindowPositionTest: XCTestCase {
         // The app didn't answer: it can't be assumed in place
         XCTAssertFalse(isFrameAlreadyApplied(topLeft: nil, size: s, targetTopLeft: p, targetSize: s))
     }
+
+    func testHiddenAgainBeforeComingBackKeepsThePreviousPosition() {
+        let first = HiddenWindowPosition()
+        first.resolve(proportional: CGPoint(x: 0.1, y: 0.25), size: CGSize(width: 200, height: 100))
+        let second = HiddenWindowPosition(previous: first)
+        // The job that should have brought it back was cancelled: the window is still parked
+        plan(.bottomRightCorner).resolve(second, windowRect: Rect(topLeftX: 999, topLeftY: 799, width: 200, height: 100))
+        assertEquals(second.proportional, CGPoint(x: 0.1, y: 0.25))
+        assertEquals(second.size, CGSize(width: 200, height: 100))
+    }
+
+    func testHiddenAgainAfterComingBackUsesTheNewPosition() {
+        let first = HiddenWindowPosition()
+        first.resolve(proportional: CGPoint(x: 0.1, y: 0.25), size: CGSize(width: 200, height: 100))
+        let second = HiddenWindowPosition(previous: first)
+        // The user moved it meanwhile
+        plan(.bottomRightCorner).resolve(second, windowRect: Rect(topLeftX: 500, topLeftY: 400, width: 200, height: 100))
+        assertEquals(second.proportional, CGPoint(x: 0.5, y: 0.5))
+    }
 }

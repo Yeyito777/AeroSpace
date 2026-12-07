@@ -13,8 +13,21 @@ final class HiddenWindowPosition: @unchecked Sendable {
     private var _proportional: CGPoint?
     private var _size: CGSize?
 
-    init(proportional: CGPoint? = nil) {
+    /// The record of the previous time the window was hidden. If the window is hidden again before the job that brings
+    /// it back ran (fast back and forth between workspaces), the new hiding job cancels that job and finds the window
+    /// still parked: the previous record is where it comes back to
+    let previous: HiddenWindowPosition?
+
+    init(proportional: CGPoint? = nil, previous: HiddenWindowPosition? = nil) {
         _proportional = proportional
+        // Only one level is needed: a record that is resolved doesn't look at its previous one
+        self.previous = previous.flatMap { $0.proportional != nil ? HiddenWindowPosition(proportional: $0.proportional, size: $0.size) : nil }
+    }
+
+    private init(proportional: CGPoint?, size: CGSize?) {
+        _proportional = proportional
+        _size = size
+        previous = nil
     }
 
     /// Top left corner of the window inside the rect of its monitor, in fractions of the monitor size. nil while the
@@ -55,6 +68,16 @@ extension HideInCornerPlan {
             case .bottomRightCorner:
                 let onePixelOffset = isZoom ? .zero : CGPoint(x: 1, y: 1)
                 return monitorVisibleRect.bottomRightCorner - onePixelOffset
+        }
+    }
+
+    /// Resolves the record of a window that is at windowRect now
+    func resolve(_ position: HiddenWindowPosition, windowRect: Rect) {
+        if isParkedInCorner(windowRect), let previous = position.previous?.proportional {
+            // The window never came back from the previous time it was hidden
+            position.resolve(proportional: previous, size: position.previous?.size ?? windowRect.size)
+        } else {
+            position.resolve(proportional: unhiddenProportionalPosition(windowRect: windowRect), size: windowRect.size)
         }
     }
 

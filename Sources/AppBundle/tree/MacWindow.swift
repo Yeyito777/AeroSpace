@@ -7,6 +7,8 @@ final class MacWindow: Window {
     let registrationIndex: UInt64
     /// Not nil while the window is hidden in the corner
     private var hiddenPosition: HiddenWindowPosition?
+    /// See HiddenWindowPosition.previous
+    private var lastUnhiddenPosition: HiddenWindowPosition?
     /// The frame of the last setAxFrame. nil once the window was moved by other means (hidden)
     private var lastRequestedFrame: RequestedFrame?
 
@@ -164,7 +166,7 @@ final class MacWindow: Window {
         if let hiddenPosition {
             position = hiddenPosition
         } else {
-            position = HiddenWindowPosition()
+            position = HiddenWindowPosition(previous: lastUnhiddenPosition)
             hiddenPosition = position
         }
         lastRequestedFrame = nil // The next layout of the window must move it out of the corner
@@ -219,6 +221,7 @@ final class MacWindow: Window {
         }
 
         self.hiddenPosition = nil
+        lastUnhiddenPosition = hiddenPosition
     }
 
     override var isHiddenInCorner: Bool {
