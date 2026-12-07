@@ -558,39 +558,38 @@ final class MacApp: AbstractApp {
     }
 }
 
-/// Unregistered processes found not to be watched apps (~70 background processes) and when. A process can become a
-/// regular app later (an accessory app that opens a window), so the verdict is checked again after a while
-@MainActor private var unwatchedProcesses: [pid_t: ContinuousClock.Instant] = [:]
-private let unwatchedProcessRecheckInterval: Duration = .seconds(1)
+@MainActor private var lastProcessScan: ContinuousClock.Instant? = nil
+private let processScanInterval: Duration = .seconds(1)
 
-/// The running processes that aren't registered yet and that AeroSpace must watch. Asking a process for its activation
-/// policy is a synchronous round trip to Launch Services, ~0.1 ms, which the main thread doesn't wait for: a complete
-/// refresh runs on every click and every workspace switch
+/// An app launched: the next complete refresh scans the running processes. See newWatchedApps
+@MainActor func requestProcessScan() {
+    lastProcessScan = nil
+}
+
+/// The running processes that aren't registered yet and that AeroSpace must watch.
+///
+/// Every property of NSRunningApplication, even processIdentifier, can be a synchronous round trip to Launch Services
+/// (~0.1-0.3 ms), and there are ~80 running processes. A complete refresh runs on every click and workspace switch,
+/// and the main thread handles the hotkeys. So the processes are scanned off the main thread, at most once a second
+/// (an accessory app that turns into a regular one is found within a second), and at once after an app launch.
+/// Registered apps don't depend on the scan
 @MainActor
 private func newWatchedApps() async -> [NSRunningApplication] {
     let now = ContinuousClock.now
-    let running = NSWorkspace.shared.runningApplications.filter { MacApp.allAppsMap[$0.processIdentifier] == nil && $0.processIdentifier != myPid }
-    let runningPids = Set(running.map(\.processIdentifier))
-    unwatchedProcesses = unwatchedProcesses.filter { runningPids.contains($0.key) && now - $0.value < unwatchedProcessRecheckInterval }
-    let candidates = running.filter { unwatchedProcesses[$0.processIdentifier] == nil }
-    if candidates.isEmpty { return [] }
-    let watched: [Bool] = isUnitTest
-        ? candidates.map(isWatchedApp)
-        : await withCheckedContinuation { cont in
-            let boxed = UncheckedSendable(candidates)
-            DispatchQueue.global(qos: .userInitiated).async {
-                cont.resume(returning: boxed.value.map(isWatchedApp))
+    if let lastProcessScan, now - lastProcessScan < processScanInterval { return [] }
+    lastProcessScan = now
+    let registeredPids = Set(MacApp.allAppsMap.keys)
+    if isUnitTest { return NSWorkspace.shared.runningApplications.filter { !registeredPids.contains($0.processIdentifier) && isWatchedApp($0) } }
+    let found: UncheckedSendable<[NSRunningApplication]> = await withCheckedContinuation { cont in
+        DispatchQueue.global(qos: .userInitiated).async {
+            let apps = NSWorkspace.shared.runningApplications.filter {
+                let pid = $0.processIdentifier
+                return pid != myPid && !registeredPids.contains(pid) && isWatchedApp($0)
             }
-        }
-    var result: [NSRunningApplication] = []
-    for (app, isWatched) in zip(candidates, watched) {
-        if isWatched {
-            result.append(app)
-        } else {
-            unwatchedProcesses[app.processIdentifier] = now
+            cont.resume(returning: UncheckedSendable(apps))
         }
     }
-    return result
+    return found.value
 }
 
 /// NSRunningApplication is thread safe ("its properties are returned atomically")
