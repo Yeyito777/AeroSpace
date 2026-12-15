@@ -508,6 +508,16 @@ final class MacApp: AbstractApp {
                 try job.checkCancellation()
                 try register(id, window)
             }
+            // On another Space AXWindows can be empty even though AXFocusedWindow still points
+            // to a live fullscreen game. Recover it without activating the app or switching Spaces.
+            // Only probe on the initial scan; once registered the cached AX element keeps it alive.
+            if phase == .appRegistration, frontmostAppBundleId != lockScreenAppBundleId,
+               let focused = axApp.threadGuarded.getWithError(Ax.focusedWindowAttr, phase: phase).value,
+               alive[focused.windowId] == nil,
+               focused.ax.get(Ax.isFullscreenAttr) == true {
+                try job.checkCancellation()
+                try register(focused.windowId, focused.ax.cast)
+            }
             if let createdWindow, alive.count == cached.count - dead.count {
                 // The app reported no new window, but it notified about one
                 let result = createdWindow.ax.containingWindowIdWithError()
