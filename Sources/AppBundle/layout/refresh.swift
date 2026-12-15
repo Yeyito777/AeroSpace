@@ -278,9 +278,83 @@ enum OptimalHideCorner {
     case bottomLeftCorner, bottomRightCorner
 }
 
+/// Frame writes are asynchronous on separate app threads. Enqueuing the reveal first doesn't
+/// prevent a fast terminal from disappearing before a slower browser reaches the display.
+/// Only parking waits, never layout, focus, or the next hotkey.
+struct WorkspaceReveal: Sendable {
+    let centers: [UInt32: CGPoint]
+
+    @MainActor
+    init(_ workspace: Workspace, monitor: Monitor) {
+        let tiles = workspace.rootTilingContainer.allLeafWindowsRecursive
+        let fullscreen = workspace.mostRecentWindowRecursive
+        if let fullscreen, fullscreen.isFullscreen, fullscreen.layoutReason == .standard {
+            centers = [fullscreen.windowId: monitor.visibleRect.center]
+        } else {
+            centers = Dictionary(uniqueKeysWithValues: tiles.compactMap { window in
+                window.lastAppliedLayoutPhysicalRect.map { (window.windowId, $0.center) }
+            })
+        }
+    }
+
+    func isReady(frame: (UInt32) -> Rect?) -> Bool {
+        // Apps can round the requested size to cell boundaries or enforce a minimum width.
+        centers.allSatisfy { id, center in frame(id)?.contains(center) == true }
+    }
+
+    @concurrent
+    func waitForArrival() async throws -> Bool {
+        let deadline = ContinuousClock.now + .milliseconds(50)
+        while !isReady(frame: { windowServerFrame($0, onlyOnScreen: true) }) {
+            if ContinuousClock.now >= deadline { return false }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        return true
+    }
+}
+
+@MainActor
+final class WorkspaceHandoff {
+    static var pending: [CGPoint: WorkspaceHandoff] = [:]
+    let destination: String
+    var outgoing: Set<UInt32> = []
+    var task: Task<(), any Error>?
+
+    private init(destination: String) { self.destination = destination }
+
+    static func update(_ monitor: Monitor, workspace: Workspace, restoring: Bool, corner: OptimalHideCorner) {
+        let point = monitor.rect.topLeftCorner
+        // A complete refresh can arrive before the switch finishes. Keep the same deadline.
+        if pending[point]?.destination == workspace.name { return }
+        pending.removeValue(forKey: point)?.task?.cancel()
+        guard restoring else { return }
+        let reveal = WorkspaceReveal(workspace, monitor: monitor)
+        guard !reveal.centers.isEmpty else { return }
+        let handoff = WorkspaceHandoff(destination: workspace.name)
+        pending[point] = handoff
+        let start = ContinuousClock.now
+        handoff.task = Task.startUnstructured { @MainActor in
+            let arrived = try await reveal.waitForArrival()
+            guard pending[point] === handoff else { return }
+            pending[point] = nil
+            guard TrayMenuModel.shared.isEnabled else { return }
+            let status = arrived ? "ready" : "timeout"
+            FocusTrace.log("  ws \(handoff.destination) reveal \(status) in \((ContinuousClock.now - start).ms)ms; releasing \(handoff.outgoing.count) outgoing windows")
+            for id in handoff.outgoing {
+                guard let window = MacWindow.allWindowsMap[id], !window.isHiddenInCorner,
+                      let source = window.nodeWorkspace, !source.isVisible,
+                      source.workspaceMonitor.rect.topLeftCorner == point,
+                      source.workspaceMonitor.activeWorkspace.name == handoff.destination else { continue }
+                window.hideInCorner(corner)
+            }
+        }
+    }
+}
+
 @MainActor
 func layoutWorkspaces(recheckParkedWindows: Bool = true) async throws {
     if !TrayMenuModel.shared.isEnabled {
+        WorkspaceHandoff.pending.removeAll()
         for workspace in Workspace.all {
             workspace.allLeafWindowsRecursive.forEach { ($0 as! MacWindow).unhideFromCorner() } // todo as!
             try await workspace.layoutWorkspace() // Unhide tiling windows from corner
@@ -313,18 +387,27 @@ func layoutWorkspaces(recheckParkedWindows: Bool = true) async throws {
         monitorToOptimalHideCorner[monitor.rect.topLeftCorner] = corner
     }
 
-    // to reduce flicker, first unhide visible workspaces, then hide invisible ones
+    // Keep the outgoing tiles under the incoming workspace until WindowServer sees its frames.
     for monitor in monitors {
         let workspace = monitor.activeWorkspace
-        workspace.allLeafWindowsRecursive.forEach { ($0 as! MacWindow).unhideFromCorner() } // todo as!
+        let windows = workspace.allLeafWindowsRecursive
+        let restoring = windows.contains { $0.isHiddenInCorner && (!$0.isFloating || $0.isFullscreen) && $0.layoutReason == .standard }
+        windows.forEach { ($0 as! MacWindow).unhideFromCorner() } // todo as!
         try await workspace.layoutWorkspace()
+        WorkspaceHandoff.update(monitor, workspace: workspace, restoring: restoring,
+                                corner: monitorToOptimalHideCorner[monitor.rect.topLeftCorner] ?? .bottomRightCorner)
     }
     for workspace in Workspace.all where !workspace.isVisible {
-        let corner = monitorToOptimalHideCorner[workspace.workspaceMonitor.rect.topLeftCorner] ?? .bottomRightCorner
+        let point = workspace.workspaceMonitor.rect.topLeftCorner
+        let corner = monitorToOptimalHideCorner[point] ?? .bottomRightCorner
         for window in workspace.allLeafWindowsRecursive {
             // A light session is followed by a complete refresh. Don't cancel an in-flight hide or
             // queue AX reads for every other background app on the hotkey path.
             if !recheckParkedWindows && window.isHiddenInCorner { continue }
+            if !window.isHiddenInCorner, let handoff = WorkspaceHandoff.pending[point] {
+                handoff.outgoing.insert(window.windowId)
+                continue
+            }
             (window as! MacWindow).hideInCorner(corner) // todo as!
         }
     }
