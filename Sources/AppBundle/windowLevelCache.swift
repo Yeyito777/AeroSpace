@@ -40,6 +40,13 @@ func windowServerHasWindow(_ windowId: UInt32) -> Bool {
     getWindowServerDescription(of: windowId) != nil
 }
 
+/// WindowServer coordinates, like AX, already start at the top left. No IPC with the owning app.
+func windowServerFrame(_ windowId: UInt32) -> Rect? {
+    guard let bounds = getWindowServerDescription(of: windowId)?[kCGWindowBounds] as? NSDictionary,
+          let rect = CGRect(dictionaryRepresentation: bounds), !rect.isEmpty else { return nil }
+    return Rect(topLeftX: rect.minX, topLeftY: rect.minY, width: rect.width, height: rect.height)
+}
+
 /// Same as getWindowLevel, for one window, from any thread
 func getWindowLevelOffMainThread(for windowId: UInt32) -> MacOsWindowLevel? {
     guard let info = getWindowServerDescription(of: windowId),

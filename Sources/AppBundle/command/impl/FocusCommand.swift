@@ -14,10 +14,14 @@ struct FocusCommand: Command {
         ) {
             return .fail
         }
-        // todo bug: floating windows break mru
-        let floatingWindows = args.floatingAsTiling ? await makeFloatingWindowsSeenAsTiling(workspace: target.workspace) : []
+        let includeFloats = args.floatingAsTiling && args.windowId == nil
+        // A flat row needs no temporary reparenting. Rebinding the floats used to reorder equal-center
+        // windows on every keypress, so cycling through stacked windows could get stuck on the same pair.
+        let flat = config.horizontalTilingOnly && includeFloats
+        let row = flat ? horizontalFocusOrder(target.workspace) : nil
+        let floatingWindows = includeFloats && !flat ? await makeFloatingWindowsSeenAsTiling(workspace: target.workspace) : []
         defer {
-            if args.floatingAsTiling {
+            if !floatingWindows.isEmpty {
                 restoreFloatingWindows(floatingWindows: floatingWindows, workspace: target.workspace)
             }
         }
@@ -25,6 +29,16 @@ struct FocusCommand: Command {
         switch args.target {
             case .direction(let direction):
                 let window = target.windowOrNil
+                if let row, let index = row.firstIndex(where: { $0 == window }) {
+                    if direction.orientation == .h, let next = row.getOrNil(atIndex: index + direction.focusOffset) {
+                        return .from(bool: next.focusWindow())
+                    }
+                    if args.boundaries == .workspace, args.boundariesAction == .wrapAroundTheWorkspace,
+                       let next = direction.isPositive ? row.first : row.last {
+                        return .from(bool: next.focusWindow())
+                    }
+                    return hitWorkspaceBoundaries(target, io, args, direction)
+                }
                 if let (parent, ownIndex) = window?.closestParent(hasChildrenInDirection: direction, withLayout: nil) {
                     guard let windowToFocus = parent.children[ownIndex + direction.focusOffset]
                         .findLeafWindowRecursive(snappedTo: direction.opposite) else { return .fail(io.err(bugPrompt())) }
@@ -39,13 +53,13 @@ struct FocusCommand: Command {
                     return .fail(io.err("Can't find window with ID \(windowId)"))
                 }
             case .dfsIndex(let dfsIndex):
-                if let windowToFocus = target.workspace.rootTilingContainer.allLeafWindowsRecursive.getOrNil(atIndex: Int(dfsIndex)) {
+                if let windowToFocus = (row ?? target.workspace.rootTilingContainer.allLeafWindowsRecursive).getOrNil(atIndex: Int(dfsIndex)) {
                     return focusExplicitly(windowToFocus)
                 } else {
                     return .fail(io.err("Can't find window with DFS index \(dfsIndex)"))
                 }
             case .dfsRelative(let nextPrev):
-                let windows = target.workspace.rootTilingContainer.allLeafWindowsRecursive
+                let windows = row ?? target.workspace.rootTilingContainer.allLeafWindowsRecursive
                 guard let currentIndex = windows.firstIndex(where: { $0 == target.windowOrNil }) else {
                     return .fail
                 }
@@ -64,6 +78,26 @@ struct FocusCommand: Command {
                 return .from(bool: windows[targetIndex].focusWindow())
         }
     }
+}
+
+@MainActor
+private func horizontalFocusOrder(_ workspace: Workspace) -> [Window]? {
+    let native = workspace.children.compactMap { $0 as? MacosFullscreenWindowsContainer }.flatMap(\.allLeafWindowsRecursive)
+    guard !workspace.floatingWindows.isEmpty || !native.isEmpty else { return nil }
+    let monitor = workspace.workspaceMonitor.rect
+    let tiles = workspace.rootTilingContainer.allLeafWindowsRecursive
+    var entries: [(window: Window, x: CGFloat)] = []
+    for (index, tile) in tiles.enumerated() {
+        let fallback = monitor.minX + (CGFloat(index) + 0.5) * monitor.width / CGFloat(tiles.count)
+        entries.append((tile, tile.lastAppliedLayoutVirtualRect?.center.x ?? fallback))
+    }
+    for window in workspace.floatingWindows {
+        let frame = window.floatingFrame()
+        let x = frame.map { $0.topLeft(on: monitor).x + $0.size.width / 2 } ?? monitor.center.x
+        entries.append((window, x))
+    }
+    // Swift's stable sort keeps tree order for ties. Native Spaces are reachable past the right edge.
+    return entries.sorted { $0.x < $1.x }.map(\.window) + native
 }
 
 @MainActor

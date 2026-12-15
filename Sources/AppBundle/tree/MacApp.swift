@@ -25,6 +25,11 @@ final class MacApp: AbstractApp {
     @MainActor private var didCompleteInitialWindowRefresh = false
     @MainActor private static var focusJob: RunLoopJob? = nil
 
+    @MainActor static func cancelPendingFocus() {
+        focusJob?.cancel()
+        focusJob = nil
+    }
+
     /*conforms*/ var name: String? { nsApp.localizedName }
     /*conforms*/ var execPath: String? { nsApp.executableURL?.path }
     /*conforms*/ var bundlePath: String? { nsApp.bundleURL?.path }
@@ -145,7 +150,7 @@ final class MacApp: AbstractApp {
 
     @MainActor func nativeFocus(_ windowId: UInt32) {
         if serverArgs.isReadOnly { return }
-        MacApp.focusJob?.cancel()
+        MacApp.cancelPendingFocus()
         // Performance optimization. If possible avoid doing AX requests
         // (important for apps which are slow at responding even such basic AX requests. E.g. Godot)
         // Activation alone is safe only after AX has confirmed the target as
@@ -163,7 +168,9 @@ final class MacApp: AbstractApp {
             MacApp.focusJob = withWindowAsync(windowId, .cancellable) { [nsApp] window, job in
                 // Raise firstly to make sure that by the time we activate the app, the window would be already on top
                 window.set(Ax.isMainAttr, true)
+                try job.checkCancellation()
                 window.perform(kAXRaiseAction)
+                try job.checkCancellation()
                 nsApp.activate(options: .activateIgnoringOtherApps)
             }
         }
@@ -171,7 +178,8 @@ final class MacApp: AbstractApp {
 
     /// onlyIfChanged: check the frame first and leave the window alone if it's there already. A check is cheaper
     /// for the app than a change (which also toggles AXEnhancedUserInterface), but it's one more round trip
-    func setAxFrame(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?, onlyIfChanged: Bool = false) {
+    func setAxFrame(_ windowId: UInt32, _ topLeft: CGPoint?, _ size: CGSize?, onlyIfChanged: Bool = false,
+                    onApplied: (@Sendable () -> ())? = nil) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
         let retryLayout: @Sendable () -> () = { [pid] in retryLayoutAfterAxCooldown(pid: pid) }
         setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable, onAxCooldown: retryLayout) { [axApp, pid] window, job in
@@ -181,6 +189,7 @@ final class MacApp: AbstractApp {
                 targetTopLeft: topLeft,
                 targetSize: size,
             ) {
+                onApplied?()
                 return
             }
             try job.checkCancellation()
@@ -188,7 +197,7 @@ final class MacApp: AbstractApp {
                 try setFrame(window, topLeft, size, job)
             }
             // The app stopped answering while the frame was being changed
-            if shouldSkipAxRequests(for: pid) { retryLayout() }
+            if shouldSkipAxRequests(for: pid) { retryLayout() } else if !job.isCancelled { onApplied?() }
         }
     }
 
@@ -222,13 +231,17 @@ final class MacApp: AbstractApp {
             if let current = rect?.topLeftCorner ?? window.get(Ax.topLeftCornerAttr),
                isSamePoint(current, target) || position.parkedAt.map({ isSamePoint($0, current) }) == true
             {
+                position.markParked(at: current)
                 return
             }
             try job.checkCancellation()
             try disableAnimations(app: axApp.threadGuarded, job) {
                 try setFrame(window, target, nil, job)
             }
-            if let parkedAt = window.get(Ax.topLeftCornerAttr) { position.markParked(at: parkedAt) }
+            // A busy app can ignore the move entirely. Don't cache its still-visible position as parked.
+            if let parkedAt = window.get(Ax.topLeftCornerAttr), abs(parkedAt.x - target.x) < 2 {
+                position.markParked(at: parkedAt)
+            }
             if shouldSkipAxRequests(for: pid) { retryLayout() }
         }
     }
@@ -237,8 +250,12 @@ final class MacApp: AbstractApp {
     /// recorded that, it never moved the window either: nothing to do
     func unhideFloatingFromCorner(_ windowId: UInt32, _ position: HiddenWindowPosition, workspaceRect: Rect, fallbackSize: CGSize?) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
-        let retryLayout: @Sendable () -> () = { [pid] in retryLayoutAfterAxCooldown(pid: pid) }
+        let retryLayout: @Sendable () -> () = { [pid] in
+            position.requestRestoreRetry()
+            retryLayoutAfterAxCooldown(pid: pid)
+        }
         setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable, onAxCooldown: retryLayout) { [axApp, pid] window, job in
+            defer { if shouldSkipAxRequests(for: pid) { retryLayout() } }
             let record: HiddenWindowPosition
             if position.proportional != nil {
                 record = position
@@ -259,7 +276,6 @@ final class MacApp: AbstractApp {
             try disableAnimations(app: axApp.threadGuarded, job) {
                 try setFrame(window, topLeft, nil, job)
             }
-            if shouldSkipAxRequests(for: pid) { retryLayout() }
         }
     }
 
@@ -329,14 +345,14 @@ final class MacApp: AbstractApp {
 
     func setNativeFullscreen(_ windowId: UInt32, _ value: Bool) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
-        setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable) { window, job in
+        _ = withWindowAsync(windowId, .nonCancellable) { window, job in
             window.set(Ax.isFullscreenAttr, value)
         }
     }
 
     func setNativeMinimized(_ windowId: UInt32, _ value: Bool) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
-        setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable) { window, job in
+        _ = withWindowAsync(windowId, .nonCancellable) { window, job in
             window.set(Ax.minimizedAttr, value)
         }
     }

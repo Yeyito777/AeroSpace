@@ -47,7 +47,13 @@ extension TreeNode {
     }
 
     var mostRecentWindowRecursive: Window? {
-        self as? Window ?? mostRecentChild?.mostRecentWindowRecursive
+        if let window = self as? Window { return window }
+        // Workspaces retain empty containers, e.g. after the last tile closes over a stack of floats.
+        // An empty MRU branch must not reset focus to whichever window was created first.
+        for child in mruChildren {
+            if let window = child.mostRecentWindowRecursive { return window }
+        }
+        return nil
     }
 
     var anyLeafWindowRecursive: Window? {

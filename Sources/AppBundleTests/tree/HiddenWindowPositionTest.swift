@@ -32,6 +32,21 @@ final class HiddenWindowPositionTest: XCTestCase {
         assertEquals(singleMonitor.unhiddenProportionalPosition(windowRect: parked), CGPoint(x: 0.4, y: 0.4375))
     }
 
+    func testClampedTitleBarIsStillParked() {
+        let parked = Rect(topLeftX: 999, topLeftY: 754, width: 200, height: 100)
+        let single = HideInCornerPlan(corner: .bottomRightCorner, monitorVisibleRect: monitor, monitorRects: [monitor], isZoom: false)
+        assertEquals(single.unhiddenProportionalPosition(windowRect: parked), CGPoint(x: 0.4, y: 0.4375))
+    }
+
+    func testDroppedRestoreIsRetriedButInFlightRestoreIsNot() {
+        let position = HiddenWindowPosition(proportional: CGPoint(x: 0.2, y: 0.4))
+        XCTAssertFalse(position.takeRestoreRetry())
+        position.requestRestoreRetry()
+        XCTAssertTrue(position.takeRestoreRetry())
+        XCTAssertFalse(position.takeRestoreRetry())
+        assertEquals(position.proportional, CGPoint(x: 0.2, y: 0.4))
+    }
+
     func testUnhiddenFloatingTopLeftStaysInsideTheWorkspace() {
         assertEquals(unhiddenFloatingTopLeft(proportional: CGPoint(x: 0.1, y: 0.25), workspaceRect: monitor, windowSize: CGSize(width: 200, height: 100)), CGPoint(x: 100, y: 200))
         assertEquals(unhiddenFloatingTopLeft(proportional: CGPoint(x: 0.95, y: 0.95), workspaceRect: monitor, windowSize: CGSize(width: 200, height: 100)), CGPoint(x: 800, y: 700))

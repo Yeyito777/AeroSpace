@@ -8,12 +8,13 @@ import Common
 /// hidden by a single job on its app's AX thread that reads the window's frame, records it here and parks the window,
 /// without a round trip through the main thread. The unhide job runs after it on the same thread and reads the record
 /// there, so the main thread never has to wait for it either.
-final class HiddenWindowPosition: @unchecked Sendable {
+final class HiddenWindowPosition: AeroAny, @unchecked Sendable {
     private let lock = NSLock()
     private var _proportional: CGPoint?
     private var _size: CGSize?
     private var _parkedAt: CGPoint?
     private var _previous: HiddenWindowPosition?
+    private var _needsRestoreRetry = false
 
     /// previous: the record of the previous time the window was hidden. If the window is hidden again before the job
     /// that brings it back ran (fast back and forth between workspaces), the jobs in between are cancelled and the
@@ -31,6 +32,16 @@ final class HiddenWindowPosition: @unchecked Sendable {
     /// Where the window actually is once parked. Not always where it was asked to go: macOS keeps a part of the window
     /// on screen (e.g. it clamps the y of a window in the bottom corner)
     var parkedAt: CGPoint? { lock.withLock { _parkedAt } }
+
+    /// A refresh must not cancel an in-flight restore, but must reissue one dropped during AX cooldown.
+    func requestRestoreRetry() { lock.withLock { _needsRestoreRetry = true } }
+    func takeRestoreRetry() -> Bool {
+        lock.withLock {
+            defer { _needsRestoreRetry = false }
+            return _needsRestoreRetry
+        }
+    }
+    var needsRestoreRetry: Bool { lock.withLock { _needsRestoreRetry } }
 
     func resolve(proportional: CGPoint, size: CGSize) {
         lock.withLock {
@@ -112,7 +123,10 @@ extension HideInCornerPlan {
             monitorVisibleRect.bottomRightCorner - CGPoint(x: 1, y: 1),
             monitorVisibleRect.bottomLeftCorner + CGPoint(x: 1 - windowRect.width, y: -1),
         ]
-        return parkedPositions.contains { ($0 - windowRect.topLeftCorner).vectorLength <= 2 }
+        // AppKit clamps the title bar vertically (Chrome leaves ~40 points, Steam only one).
+        return parkedPositions.contains {
+            abs($0.x - windowRect.minX) <= 2 && abs($0.y - windowRect.minY) <= 64
+        }
     }
 }
 

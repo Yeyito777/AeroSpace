@@ -40,8 +40,8 @@ private func moveWithMouse(_ window: Window) async throws { // todo cover with t
 @MainActor
 private func moveFloatingWindow(_ window: Window) async throws {
     guard let targetWorkspace = try await window.getCenter(.cancellable)?.monitorApproximation.activeWorkspace else { return }
-    guard let parent = window.parent else { return }
-    if targetWorkspace != parent {
+    guard window.isFloating, !window.isHiddenInCorner else { return }
+    if targetWorkspace != window.nodeWorkspace {
         window.bindAsFloatingWindow(to: targetWorkspace)
     }
 }

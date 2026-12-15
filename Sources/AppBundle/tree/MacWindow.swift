@@ -161,7 +161,7 @@ final class MacWindow: Window {
     /// Parks the window in the corner without waiting for its app. See HiddenWindowPosition
     @MainActor
     func hideInCorner(_ corner: OptimalHideCorner) {
-        guard let nodeMonitor else { return }
+        guard layoutReason == .standard, let nodeMonitor else { return }
         let position: HiddenWindowPosition
         if let hiddenPosition {
             position = hiddenPosition
@@ -179,7 +179,8 @@ final class MacWindow: Window {
         let windowId = windowId
         macApp.hideInCorner(windowId, position, plan) { size in
             Task.startUnstructured { @MainActor in
-                if let window = MacWindow.allWindowsMap[windowId], window.hiddenPosition === position, window.isFloating {
+                if let window = MacWindow.allWindowsMap[windowId], window.hiddenPosition === position, window.isFloating,
+                   !window.isFullscreen, window.floatingRestoreFrame == nil {
                     window.lastFloatingSize = size
                 }
             }
@@ -187,7 +188,36 @@ final class MacWindow: Window {
     }
 
     /// See FrozenWindow.unhiddenProportionalPosition
-    var unhiddenProportionalPosition: CGPoint? { hiddenPosition?.proportional }
+    var unhiddenProportionalPosition: CGPoint? {
+        let record = hiddenPosition ?? lastUnhiddenPosition?.takeIf { $0.needsRestoreRetry }
+        return record?.proportional ?? record?.resolvedPrevious?.proportional
+    }
+
+    @MainActor override func floatingFrame() -> FloatingFrame? {
+        if let floatingRestoreFrame { return floatingRestoreFrame }
+        let position = hiddenPosition ?? lastUnhiddenPosition
+        let resolved = position?.proportional == nil ? position?.resolvedPrevious : position
+        let rect = windowServerFrame(windowId)
+        if let resolved, let proportional = resolved.proportional, let size = resolved.size ?? lastFloatingSize,
+           hiddenPosition != nil || resolved.needsRestoreRetry ||
+            resolved.parkedAt.map({ parked in rect.map { isSamePoint($0.topLeftCorner, parked) } == true }) == true {
+            return FloatingFrame(proportional: proportional, size: size)
+        }
+        guard let rect else { return nil }
+        return FloatingFrame(rect, on: rect.center.monitorApproximation.rect)
+    }
+
+    @MainActor override func restoreFloatingFrame(_ frame: FloatingFrame, on monitor: Rect) {
+        let id = windowId
+        lastRequestedFrame = nil
+        macApp.setAxFrame(id, frame.topLeft(on: monitor), frame.size) {
+            Task.startUnstructured { @MainActor in
+                guard let window = MacWindow.allWindowsMap[id], window.isFloating, !window.isFullscreen,
+                      window.floatingRestoreFrame == frame else { return }
+                window.floatingRestoreFrame = nil
+            }
+        }
+    }
 
     /// Restores the hidden in corner state of the window that the previous AeroSpace instance hid
     @MainActor
@@ -197,7 +227,8 @@ final class MacWindow: Window {
 
     @MainActor
     func unhideFromCorner() {
-        guard let hiddenPosition else { return }
+        guard layoutReason == .standard else { return }
+        guard let hiddenPosition = hiddenPosition ?? lastUnhiddenPosition?.takeIf({ $0.takeRestoreRetry() }) else { return }
         guard let nodeWorkspace else { return } // hiding only makes sense for workspace windows
         guard let parent else { return }
 
@@ -205,6 +236,11 @@ final class MacWindow: Window {
             // Just a small optimization to avoid unnecessary AX calls for non floating windows
             // Tiling windows should be unhidden with layoutRecursive anyway
             case .floatingWindow:
+                if isFullscreen || floatingRestoreFrame != nil {
+                    // The visible layout supplies both position and size; don't enqueue an intermediate move.
+                    macApp.cancelFrameJob(windowId)
+                    break
+                }
                 if let size = hiddenPosition.size { lastFloatingSize = size }
                 lastRequestedFrame = nil
                 macApp.unhideFloatingFromCorner(
@@ -345,9 +381,6 @@ extension WindowDetectedCallback {
                 if let startupMatcher = matcher.duringAeroSpaceStartup, startupMatcher != isStartup {
                     return false
                 }
-                if let regex = matcher.windowTitleRegexSubstring, (try? await window.getTitle(.nonCancellable))?.contains(caseInsensitiveRegex: regex) != true {
-                    return false
-                }
                 if let appId = matcher.appId, appId != window.app.rawAppBundleId {
                     return false
                 }
@@ -355,6 +388,10 @@ extension WindowDetectedCallback {
                     return false
                 }
                 if let workspace = matcher.workspace, workspace != window.nodeWorkspace?.name {
+                    return false
+                }
+                // The DevTools title rule mustn't wait for every unrelated app to answer AX.
+                if let regex = matcher.windowTitleRegexSubstring, (try? await window.getTitle(.nonCancellable))?.contains(caseInsensitiveRegex: regex) != true {
                     return false
                 }
                 return true

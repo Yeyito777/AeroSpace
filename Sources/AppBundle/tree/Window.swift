@@ -5,6 +5,10 @@ open class Window: TreeNode, Hashable {
     let windowId: UInt32
     let app: any AbstractApp
     var lastFloatingSize: CGSize?
+    /// The actual floating frame before tiling or in-place fullscreen. Consumed on return to ordinary floating.
+    var floatingRestoreFrame: FloatingFrame?
+    weak var nativeReturnParent: TilingContainer?
+    var nativeReturnIndex: Int?
     var isFullscreen: Bool = false
     var noOuterGapsInFullscreen: Bool = false
     var layoutReason: LayoutReason = .standard
@@ -40,6 +44,33 @@ open class Window: TreeNode, Hashable {
     func getCenter(_ cm: CancellationMode) async throws -> CGPoint? { try await getAxRect(cm)?.center }
 
     func setAxFrame(_ topLeft: CGPoint?, _ size: CGSize?) { die("Not implemented") }
+
+    @MainActor func floatingFrame() -> FloatingFrame? { floatingRestoreFrame }
+
+    @MainActor func restoreFloatingFrame(_ frame: FloatingFrame, on monitor: Rect) {
+        setAxFrame(frame.topLeft(on: monitor), frame.size)
+        floatingRestoreFrame = nil
+    }
+}
+
+struct FloatingFrame: Codable, Equatable, Sendable {
+    let proportional: CGPoint
+    let size: CGSize
+
+    init(proportional: CGPoint, size: CGSize) {
+        self.proportional = proportional
+        self.size = size
+    }
+
+    init(_ rect: Rect, on monitor: Rect) {
+        proportional = CGPoint(x: (rect.minX - monitor.minX) / max(1, monitor.width),
+                               y: (rect.minY - monitor.minY) / max(1, monitor.height))
+        size = rect.size
+    }
+
+    func topLeft(on monitor: Rect) -> CGPoint {
+        unhiddenFloatingTopLeft(proportional: proportional, workspaceRect: monitor, windowSize: size)
+    }
 }
 
 enum LayoutReason: Equatable {

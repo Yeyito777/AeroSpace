@@ -63,7 +63,11 @@ struct LayoutCommand: Command {
                     case .tilingContainer:
                         return .succ // Nothing to do
                     case .floatingWindowsContainer(let container):
-                        window.lastFloatingSize = (try? await window.getAxSize(.nonCancellable)) ?? window.lastFloatingSize
+                        if let frame = window.floatingFrame() {
+                            window.floatingRestoreFrame = frame
+                            window.lastFloatingSize = frame.size
+                        }
+                        window.isFullscreen = false
                         guard let workspace = container.nodeWorkspace else { return .fail(io.err(bugPrompt())) }
                         do {
                             try await window.relayoutWindow(on: workspace, .nonCancellable, forceTile: true)
@@ -75,8 +79,12 @@ struct LayoutCommand: Command {
             case .floating:
                 guard let window = target.windowOrNil else { return .fail(io.err(noWindowIsFocused)) }
                 let workspace = target.workspace
+                window.isFullscreen = false
                 window.bindAsFloatingWindow(to: workspace)
-                if let size = window.lastFloatingSize { window.setAxFrame(nil, size) }
+                // A newly detected app is already at its preferred size. Writing the initial size back races
+                // its own startup layout (and can undo a resize). Only undo a layout we actually applied.
+                if window.floatingRestoreFrame == nil, window.lastAppliedLayoutVirtualRect != nil,
+                   let size = window.lastFloatingSize { window.setAxFrame(nil, size) }
                 return .succ
         }
     }

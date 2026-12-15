@@ -37,6 +37,7 @@ private let cooperativeActivationGrace: Duration = .milliseconds(50)
 /// Makes AeroSpace the active app, even when macOS's cooperative activation refuses it
 @MainActor
 func activateAeroSpaceAsFocusSink() {
+    MacApp.cancelPendingFocus()
     NSApp.activate(ignoringOtherApps: true)
     let workspaceName = focus.workspace.name
     focusSinkCheck?.cancel()

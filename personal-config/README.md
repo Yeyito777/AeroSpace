@@ -36,13 +36,17 @@ Option mapping, `alt` means the **physical Command key**.
 | Alt+Shift+N | Whale Cal over the `whale` SSH alias in a new st window |
 | Alt+O / Alt+D / Alt+Shift+D | Insert/delete numeric workspaces |
 | Alt+Enter | Move the focused window to the far-left edge |
+| Alt+Period | Fill the current workspace without switching macOS Spaces; press again to restore |
 | Alt+Shift+Period | Toggle the focused window between floating and tiling |
 | Alt+Comma | Focus the other monitor |
 | Alt+Shift+Comma | Move the focused window to the other monitor (focus follows) |
 | Ctrl+Minus | Type an em dash |
 
-Only st and vimbrowser windows tile. Every other window floats at its own
+Only st and vimbrowser windows tile (except vimbrowser DevTools). Every other window floats at its own
 size and position (`[[on-window-detected]]` rules at the end of the TOML).
+Alt+J/K navigate right/left through tiles and floating windows, with native
+fullscreen windows at the right end of the row. The native green button
+still uses macOS Spaces and their transition animation.
 
 ## Restore
 

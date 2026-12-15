@@ -4,6 +4,20 @@ import AppKit
 final class TestWindow: Window, CustomStringConvertible {
     private var _rect: Rect?
     var isMacosFullscreenForTest = false
+    private(set) var frameWrites = 0
+
+    override var isHiddenInCorner: Bool { false }
+
+    @MainActor override func floatingFrame() -> FloatingFrame? {
+        floatingRestoreFrame ?? _rect.map { FloatingFrame($0, on: mainMonitor.rect) }
+    }
+
+    override func setAxFrame(_ topLeft: CGPoint?, _ size: CGSize?) {
+        frameWrites += 1
+        let point = topLeft ?? _rect?.topLeftCorner ?? .zero
+        let size = size ?? _rect?.size ?? .zero
+        _rect = Rect(topLeftX: point.x, topLeftY: point.y, width: size.width, height: size.height)
+    }
 
     @MainActor
     private init(_ id: UInt32, _ parent: NonLeafTreeNodeObject, _ adaptiveWeight: CGFloat, _ rect: Rect?) {

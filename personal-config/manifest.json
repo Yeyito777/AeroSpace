@@ -1,6 +1,6 @@
 {
   "aerospace.toml": {
-    "sha256": "1f0c6b9b8311c3a97d5946a1a47665caf445a0b0e43206d61f01dfe1b929d2c5",
+    "sha256": "aef430348ce92e00cb64ea78f0a176228fcb9ddc1126540f0dc11bb5297c9dc1",
     "source": "~/.aerospace.toml"
   },
   "aerospace/close-window-stay-workspace.sh": {

@@ -25,6 +25,16 @@ struct FullscreenCommand: Command {
                     return .succ(io.err(msg))
             }
         }
+        guard window.layoutReason == .standard else {
+            return .fail(io.err("Exit native fullscreen or restore the window first"))
+        }
+        if newState && window.isFloating {
+            guard let frame = window.floatingFrame() else {
+                return .fail(io.err("Can't read the floating window's restore frame"))
+            }
+            window.floatingRestoreFrame = frame
+            window.lastFloatingSize = frame.size
+        }
         window.isFullscreen = newState
         window.noOuterGapsInFullscreen = args.noOuterGaps
 

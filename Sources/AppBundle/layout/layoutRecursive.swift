@@ -70,6 +70,14 @@ private struct LayoutContext {
 extension Window {
     @MainActor
     fileprivate func layoutFloatingWindow(_ context: LayoutContext) async throws {
+        if isFullscreen {
+            layoutFullscreen(context)
+            return
+        }
+        if let floatingRestoreFrame {
+            restoreFloatingFrame(floatingRestoreFrame, on: context.workspace.workspaceMonitor.rect)
+            return
+        }
         // A floating window that was moved to a workspace of another monitor must follow it. Only possible with several
         // monitors. Don't hold the layout (and the workspace switch) until the app tells where the window is
         if monitors.count > 1 {
@@ -78,13 +86,10 @@ extension Window {
             Task.startUnstructured { @MainActor in
                 guard let window = Window.get(byId: windowId), let windowRect = try? await window.getAxRect(.cancellable) else { return }
                 // The world could change while the app was answering
-                guard window.nodeWorkspace == workspace, workspace.isVisible, !window.isHiddenInCorner, window.isFloating else { return }
+                guard window.nodeWorkspace == workspace, workspace.isVisible, !window.isHiddenInCorner, window.isFloating,
+                      !window.isFullscreen, window.floatingRestoreFrame == nil else { return }
                 window.moveFloatingWindowToItsWorkspaceMonitor(windowRect, workspace)
             }
-        }
-        if isFullscreen {
-            layoutFullscreen(context)
-            isFullscreen = false
         }
     }
 

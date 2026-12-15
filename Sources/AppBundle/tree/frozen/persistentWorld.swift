@@ -145,6 +145,11 @@ extension FrozenWorld {
     pendingWindowPlacements.removeValue(forKey: window.windowId)
     if window.parent is MacosPopupWindowsContainer { return } // Not a window anymore
     let workspace = Workspace.get(byName: placement.workspace)
+    window.floatingRestoreFrame = placement.window.floatingRestoreFrame
+    if let noGaps = placement.window.fullscreenNoOuterGaps {
+        window.isFullscreen = true
+        window.noOuterGapsInFullscreen = noGaps
+    }
     switch placement.kind {
         case .tiling:
             if window.isFloating { try await window.relayoutWindow(on: workspace, .cancellable, forceTile: true) }

@@ -29,33 +29,13 @@ struct MacosNativeFullscreenCommand: Command {
                             "Tip: use --fail-if-noop to exit with non-zero exit code"))
             }
         }
-        window.asMacWindow().setNativeFullscreen(newState)
         guard let workspace = window.visualWorkspace else {
             return .fail(io.err(windowIsntPartOfTree(window)))
         }
-        if newState { // Enter fullscreen
-            window.bind(to: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
-        } else { // Exit fullscreen
-            switch window.layoutReason {
-                case .macos(let prevParentKind):
-                    do {
-                        try await exitMacOsNativeUnconventionalState(
-                            window: window,
-                            prevParentKind: prevParentKind,
-                            workspace: workspace,
-                            .nonCancellable,
-                        )
-                    } catch {
-                        return .fail(io.err(bugPrompt()))
-                    }
-                default:
-                    do {
-                        try await window.relayoutWindow(on: workspace, .nonCancellable)
-                    } catch {
-                        return .fail(io.err(bugPrompt()))
-                    }
-            }
-        }
+        // On exit keep the window out of layout until AX reports that macOS released it. A frame
+        // write while the Space is still animating can overwrite the app's own restore geometry.
+        window.enterNativeLayout(workspace.macOsNativeFullscreenWindowsContainer)
+        window.asMacWindow().setNativeFullscreen(newState)
         return .succ
     }
 }

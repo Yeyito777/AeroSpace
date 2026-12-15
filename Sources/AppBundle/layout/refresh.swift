@@ -145,7 +145,7 @@ func runLightSession<T>(
 
             updateTrayText()
             SecureInputPanel.shared.refresh()
-            if !event.isFocusFollowsMouse { try await layoutWorkspaces() }
+            if !event.isFocusFollowsMouse { try await layoutWorkspaces(recheckParkedWindows: false) }
             let laidOut = ContinuousClock.now
             if focusBefore != focusAfter || syncRequest.isRequested {
                 syncFocusToMacOs(focusAfter)
@@ -279,7 +279,7 @@ enum OptimalHideCorner {
 }
 
 @MainActor
-func layoutWorkspaces() async throws {
+func layoutWorkspaces(recheckParkedWindows: Bool = true) async throws {
     if !TrayMenuModel.shared.isEnabled {
         for workspace in Workspace.all {
             workspace.allLeafWindowsRecursive.forEach { ($0 as! MacWindow).unhideFromCorner() } // todo as!
@@ -322,6 +322,9 @@ func layoutWorkspaces() async throws {
     for workspace in Workspace.all where !workspace.isVisible {
         let corner = monitorToOptimalHideCorner[workspace.workspaceMonitor.rect.topLeftCorner] ?? .bottomRightCorner
         for window in workspace.allLeafWindowsRecursive {
+            // A light session is followed by a complete refresh. Don't cancel an in-flight hide or
+            // queue AX reads for every other background app on the hotkey path.
+            if !recheckParkedWindows && window.isHiddenInCorner { continue }
             (window as! MacWindow).hideInCorner(corner) // todo as!
         }
     }

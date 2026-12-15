@@ -103,6 +103,8 @@ struct FrozenWindow: Sendable, Codable, Equatable {
     var macosPrevParentKind: NonLeafTreeNodeKind? = nil
     /// The position to restore once a window hidden in the corner is shown again. See MacWindow.hideInCorner
     var unhiddenProportionalPosition: CGPoint? = nil
+    var floatingRestoreFrame: FloatingFrame? = nil
+    var fullscreenNoOuterGaps: Bool? = nil
 
     @MainActor init(_ window: Window) {
         id = window.windowId
@@ -121,6 +123,8 @@ struct FrozenWindow: Sendable, Codable, Equatable {
             macosPrevParentKind = prevParentKind
         }
         unhiddenProportionalPosition = (window as? MacWindow)?.unhiddenProportionalPosition
+        floatingRestoreFrame = window.floatingRestoreFrame
+        fullscreenNoOuterGaps = window.isFullscreen ? window.noOuterGapsInFullscreen : nil
     }
 
     init(id: UInt32, weight: CGFloat, app: FrozenApp?) {

@@ -39,28 +39,36 @@ private func _normalizeLayoutReason(workspace: Workspace, windows: [Window], _ p
         } else {
             try await (!isMacosFullscreen).andAsync { @MainActor @Sendable in try await window.isMacosMinimized(.cancellable) }
         }
-        let isMacosWindowOfHiddenApp = !isMacosFullscreen && !isMacosMinimized &&
-            !config.automaticallyUnhideMacosHiddenApps && window.macAppUnsafe.nsApp.isHidden
-        switch window.layoutReason {
-            case .standard:
-                guard let parent = window.parent else { continue }
-                switch true {
-                    case isMacosFullscreen:
-                        window.layoutReason = .macos(prevParentKind: parent.kind)
-                        window.bind(to: workspace.macOsNativeFullscreenWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
-                    case isMacosMinimized:
-                        window.layoutReason = .macos(prevParentKind: parent.kind)
-                        window.bind(to: macosMinimizedWindowsContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST)
-                    case isMacosWindowOfHiddenApp:
-                        window.layoutReason = .macos(prevParentKind: parent.kind)
-                        window.bind(to: workspace.macOsNativeHiddenAppsWindowsContainer, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
-                    default: break
-                }
-            case .macos(let prevParentKind):
-                if !isMacosFullscreen && !isMacosMinimized && !isMacosWindowOfHiddenApp {
-                    try await exitMacOsNativeUnconventionalState(window: window, prevParentKind: prevParentKind, workspace: workspace, .cancellable)
-                }
+        // A timeout is not evidence that a native Space went away. Keep its binding until the app answers.
+        if shouldSkipAxRequests(for: window.app.pid) {
+            if window.layoutReason != .standard { retryLayoutAfterAxCooldown(pid: window.app.pid) }
+            continue
         }
+        try checkCancellation()
+        if isMacosFullscreen {
+            window.enterNativeLayout(workspace.macOsNativeFullscreenWindowsContainer)
+        } else if isMacosMinimized {
+            window.enterNativeLayout(macosMinimizedWindowsContainer)
+        } else if !config.automaticallyUnhideMacosHiddenApps && (window as? MacWindow)?.macApp.nsApp.isHidden == true {
+            window.enterNativeLayout(workspace.macOsNativeHiddenAppsWindowsContainer)
+        } else if case .macos(let prevParentKind) = window.layoutReason {
+            try await exitMacOsNativeUnconventionalState(window: window, prevParentKind: prevParentKind, workspace: workspace, .cancellable)
+        }
+    }
+}
+
+extension Window {
+    /// Shared by explicit commands and AX notifications. Transitions between native states must never
+    /// replace the original floating/tiling parent with a temporary container.
+    @MainActor func enterNativeLayout(_ container: NonLeafTreeNodeObject) {
+        guard let parent, parent !== container else { return }
+        if case .standard = layoutReason {
+            layoutReason = .macos(prevParentKind: parent.kind)
+            nativeReturnParent = parent as? TilingContainer
+            nativeReturnIndex = ownIndex
+        }
+        (self as? MacWindow)?.macApp.cancelFrameJob(windowId)
+        bind(to: container, adaptiveWeight: WEIGHT_DOESNT_MATTER, index: INDEX_BIND_LAST)
     }
 }
 
@@ -78,10 +86,16 @@ func exitMacOsNativeUnconventionalState(
         case .workspace:
             break // Not possible
         case .tilingContainer:
-            try await window.relayoutWindow(on: workspace, cm, forceTile: true)
+            if let parent = window.nativeReturnParent, parent.nodeWorkspace == workspace, let index = window.nativeReturnIndex {
+                window.bind(to: parent, adaptiveWeight: WEIGHT_AUTO, index: min(index, parent.children.count))
+            } else {
+                try await window.relayoutWindow(on: workspace, cm, forceTile: true)
+            }
         case .macosPopupWindowsContainer: // Since the window was minimized/fullscreened it was mistakenly detected as popup. Relayout the window
             try await window.relayoutWindow(on: workspace, cm)
         case .macosMinimizedWindowsContainer, .macosFullscreenWindowsContainer, .macosHiddenAppsWindowsContainer: // wtf case, should never be possible. But If encounter it, let's just re-layout window
             try await window.relayoutWindow(on: workspace, cm)
     }
+    window.nativeReturnParent = nil
+    window.nativeReturnIndex = nil
 }
