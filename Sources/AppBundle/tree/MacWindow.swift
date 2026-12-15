@@ -78,7 +78,7 @@ final class MacWindow: Window {
         try await macApp.isWindowHeuristic(windowId, windowLevel, cm)
     }
 
-    func isDialogHeuristic(_ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> Bool { // todo cache
+    @MainActor func isDialogHeuristic(_ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> Bool { // todo cache
         try await macApp.isDialogHeuristic(windowId, windowLevel, cm)
     }
 

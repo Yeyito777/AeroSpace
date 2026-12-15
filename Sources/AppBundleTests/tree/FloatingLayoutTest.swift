@@ -96,6 +96,44 @@ final class FloatingLayoutTest: XCTestCase {
         assertEquals(root.allLeafWindowsRecursive.map(\.windowId), [1, 2, 3])
     }
 
+    func testLayoutByIDDuringNativeFullscreenChangesOnlyReturnLayout() async throws {
+        let ws = focus.workspace
+        let other = TestWindow.new(id: 1, parent: ws.rootTilingContainer)
+        let w = TestWindow.new(id: 2, parent: ws.floatingWindowsContainer, rect: original)
+        XCTAssertTrue(other.focusWindow())
+        w.isMacosFullscreenForTest = true
+        try await normalizeLayoutReason()
+        await runCommand("layout --window-id 2 tiling")
+        try await normalizeLayoutReason()
+        XCTAssertTrue(w.parent === ws.macOsNativeFullscreenWindowsContainer)
+        assertEquals(FrozenWindow(w).macosPrevParentKind, .tilingContainer)
+        assertEquals(w.frameWrites, 0)
+        assertEquals(focus.windowOrNil, other)
+        w.isMacosFullscreenForTest = false
+        try await normalizeLayoutReason()
+        XCTAssertTrue(w.parent === ws.rootTilingContainer)
+    }
+
+    func testFocusedToggleInNativeFullscreenDoesNotChangeSiblings() async throws {
+        let ws = focus.workspace
+        let w = TestWindow.new(id: 1, parent: ws.rootTilingContainer)
+        let sibling = TestWindow.new(id: 2, parent: ws.rootTilingContainer)
+        XCTAssertTrue(w.focusWindow())
+        w.isMacosFullscreenForTest = true
+        try await normalizeLayoutReason()
+        await runCommand("layout floating tiling")
+        assertEquals(w.layoutReason, .macos(prevParentKind: .floatingWindowsContainer))
+        await runCommand("layout floating tiling")
+        assertEquals(w.layoutReason, .macos(prevParentKind: .tilingContainer))
+        await runCommand("layout floating tiling")
+        assertEquals(w.frameWrites, 0)
+        w.isMacosFullscreenForTest = false
+        try await normalizeLayoutReason()
+        XCTAssertTrue(w.isFloating)
+        XCTAssertTrue(sibling.parent === ws.rootTilingContainer)
+        assertEquals(focus.windowOrNil, w)
+    }
+
     func testStackedFloatsHaveStableKeyboardOrderAndNativeIsReachable() async throws {
         let ws = focus.workspace
         let floats = (1 ... 4).map { TestWindow.new(id: UInt32($0), parent: ws.floatingWindowsContainer, rect: original) }

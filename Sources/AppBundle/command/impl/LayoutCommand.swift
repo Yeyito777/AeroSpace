@@ -16,12 +16,18 @@ struct LayoutCommand: Command {
                         node = .floatingWindowsContainer(it)
                     case .tilingContainer(let it):
                         node = .tilingContainer(it)
-                    case .macosFullscreenWindowsContainer,
-                         .macosHiddenAppsWindowsContainer,
-                         .macosMinimizedWindowsContainer:
-                        let msg = "Can't change layout for macOS minimized, fullscreen windows or windows or hidden apps. " +
-                            "This behavior is subject to change"
-                        return .fail(io.err(msg))
+                    case .macosFullscreenWindowsContainer:
+                        // macOS owns the frame. Resolve the toggle against the layout we'll return to,
+                        // not the temporary fullscreen container, and leave the Space alone.
+                        guard case .macos(let previous) = window.layoutReason,
+                              args.toggleBetween.val.allSatisfy({ $0 == .floating || $0 == .tiling }) else {
+                            return .fail(io.err("Only floating and tiling can be selected in native fullscreen"))
+                        }
+                        node = previous == .floatingWindowsContainer
+                            ? .floatingWindowsContainer(target.workspace.floatingWindowsContainer)
+                            : .tilingContainer(target.workspace.rootTilingContainer)
+                    case .macosHiddenAppsWindowsContainer, .macosMinimizedWindowsContainer:
+                        return .fail(io.err("Can't change layout for minimized windows or hidden apps"))
                     case .unbound, .macosPopupWindowsContainer:
                         return .fail(io.err(bugPrompt()))
                 }
@@ -39,6 +45,11 @@ struct LayoutCommand: Command {
                         "Tip: use --fail-if-noop to exit with non-zero exit code"
                     return .succ(io.err(msg))
             }
+        }
+        if !args.root, let window = target.windowOrNil, case .macosFullscreenWindowsContainer = window.windowParentCases {
+            window.layoutReason = .macos(prevParentKind: targetDescription == .tiling ? .tilingContainer : .floatingWindowsContainer)
+            window.isFullscreen = false
+            return .succ
         }
         switch targetDescription {
             case .h_accordion:

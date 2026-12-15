@@ -17,6 +17,8 @@ enable-normalization-flatten-containers = true
 enable-normalization-opposite-orientation-for-nested-containers = true
 # Fork: never tile vertically. Every workspace stays one horizontal row of windows.
 horizontal-tiling-only = true
+# Tile all standard app windows, even without a native fullscreen button.
+tile-standard-windows = true
 
 # See: https://nikitabobko.github.io/AeroSpace/guide#layouts
 # The 'accordion-padding' specifies the size of accordion padding
@@ -130,7 +132,8 @@ on-mode-changed = []
     alt-enter = 'exec-and-forget /Users/yeyito/.config/aerospace/move-window-fully-left.sh'
     # Physical Cmd+.: fill this tag without starting a macOS fullscreen Space; press again to restore.
     alt-period = 'fullscreen --no-outer-gaps'
-    # Physical Cmd+Shift+.: toggle the focused window between floating and tiling.
+    # Physical Cmd+M (or Cmd+Shift+.): toggle just the focused window.
+    alt-m = 'layout floating tiling'
     alt-shift-period = 'layout floating tiling'
 
     # See: https://nikitabobko.github.io/AeroSpace/commands#resize
@@ -161,7 +164,6 @@ on-mode-changed = []
     alt-f = 'workspace F'
     alt-g = 'workspace G'
     alt-i = 'workspace I'
-    alt-m = 'workspace M'
     alt-n = 'workspace N'
     # Physical Cmd+O: insert an empty numbered workspace after this one.
     alt-o = 'exec-and-forget /Users/yeyito/.config/aerospace/create-numeric-workspace.sh'
@@ -240,24 +242,8 @@ on-mode-changed = []
     alt-shift-k = ['join-with left', 'mode main']
     alt-shift-l = ['join-with down', 'mode main']
 
-# Only st and vimbrowser tile; every other window floats at its own size and
-# position. The first matching rule wins, so the catch-all must stay last.
-# To tile another app, add a block like these with its bundle id
-# (`aerospace list-windows --all --format '%{app-bundle-id}'`).
-[[on-window-detected]]
-    if.app-id = 'io.yeyito.st'
-    run = 'layout tiling'
-
 # vimbrowser keeps its DevTools window over the docked DevTools pane itself.
 [[on-window-detected]]
     if.app-id = 'org.vimbrowser.vimbrowser'
     if.window-title-regex-substring = '^vimbrowser DevTools$'
-    run = 'layout floating'
-
-[[on-window-detected]]
-    if.app-id = 'org.vimbrowser.vimbrowser'
-    run = 'layout tiling'
-
-[[on-window-detected]]
-    if = 'true'
     run = 'layout floating'

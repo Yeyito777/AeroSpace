@@ -37,13 +37,14 @@ Option mapping, `alt` means the **physical Command key**.
 | Alt+O / Alt+D / Alt+Shift+D | Insert/delete numeric workspaces |
 | Alt+Enter | Move the focused window to the far-left edge |
 | Alt+Period | Fill the current workspace without switching macOS Spaces; press again to restore |
-| Alt+Shift+Period | Toggle the focused window between floating and tiling |
+| Alt+M or Alt+Shift+Period | Toggle just the focused window between floating and tiling |
 | Alt+Comma | Focus the other monitor |
 | Alt+Shift+Comma | Move the focused window to the other monitor (focus follows) |
 | Ctrl+Minus | Type an em dash |
 
-Only st and vimbrowser windows tile (except vimbrowser DevTools). Every other window floats at its own
-size and position (`[[on-window-detected]]` rules at the end of the TOML).
+Regular windows from all apps tile by default. Dialogs and vimbrowser
+DevTools float. Alt+M replaces the old shortcut for workspace M. In native
+fullscreen it changes the window's layout on exit without leaving the Space.
 Alt+J/K navigate right/left through tiles and floating windows, with native
 fullscreen windows at the right end of the row. The native green button
 still uses macOS Spaces and their transition animation.

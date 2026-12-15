@@ -331,15 +331,15 @@ final class MacApp: AbstractApp {
         } == true
     }
 
-    func getAxUiElementWindowType(_ windowId: UInt32, _ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> AxUiElementWindowType {
-        return try await withWindow(windowId, cm) { [nsApp, axApp, appId] window, job in
-            window.getWindowType(axApp: axApp.threadGuarded, appId, nsApp.activationPolicy, windowLevel)
+    @MainActor func getAxUiElementWindowType(_ windowId: UInt32, _ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> AxUiElementWindowType {
+        return try await withWindow(windowId, cm) { [nsApp, axApp, appId, tileStandard = config.tileStandardWindows] window, job in
+            window.getWindowType(axApp: axApp.threadGuarded, appId, nsApp.activationPolicy, windowLevel, tileStandardWindows: tileStandard)
         } ?? .window
     }
 
-    func isDialogHeuristic(_ windowId: UInt32, _ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> Bool {
-        try await withWindow(windowId, cm) { [appId] window, job in
-            window.isDialogHeuristic(appId, windowLevel)
+    @MainActor func isDialogHeuristic(_ windowId: UInt32, _ windowLevel: MacOsWindowLevel?, _ cm: CancellationMode) async throws -> Bool {
+        try await withWindow(windowId, cm) { [appId, tileStandard = config.tileStandardWindows] window, job in
+            window.isDialogHeuristic(appId, windowLevel, tileStandardWindows: tileStandard)
         } == true
     }
 
@@ -459,7 +459,7 @@ final class MacApp: AbstractApp {
         guard let thread else { return ([], AxWindowsRefreshReport(skipped: "no app thread")) }
         let phase: AxRequestPhase = didCompleteInitialWindowRefresh ? .establishedApp : .appRegistration
         let (alive, dead, completedWindowRefresh, report) = try await thread.runInLoop(.cancellable) {
-            [pid, nsApp, windows, axApp, appId] (job) -> ([UInt32], [UInt32], Bool, AxWindowsRefreshReport) in
+            [pid, nsApp, windows, axApp, appId, tileStandard = config.tileStandardWindows] (job) -> ([UInt32], [UInt32], Bool, AxWindowsRefreshReport) in
             let cached: [UInt32: AxWindow] = windows.threadGuarded
             var report = AxWindowsRefreshReport()
             if shouldSkipAxRequests(for: pid) {
@@ -525,7 +525,8 @@ final class MacApp: AbstractApp {
                 let start = clock.now
                 for (id, window) in alive where cached[id] == nil {
                     try job.checkCancellation()
-                    let type = window.ax.getWindowType(axApp: axApp.threadGuarded, appId, nsApp.activationPolicy, getWindowLevelOffMainThread(for: id))
+                    let type = window.ax.getWindowType(axApp: axApp.threadGuarded, appId, nsApp.activationPolicy,
+                                                       getWindowLevelOffMainThread(for: id), tileStandardWindows: tileStandard)
                     let rect = try AppBundle.getAxRect(window: window.ax, job: job)
                     let isFullscreen = window.ax.get(Ax.isFullscreenAttr) == true
                     let isMinimized = !isFullscreen && window.ax.get(Ax.minimizedAttr) == true

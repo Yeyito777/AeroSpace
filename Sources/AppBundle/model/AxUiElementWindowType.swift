@@ -21,7 +21,13 @@ extension AxUiElementMock {
     func isDialogHeuristic(
         _ id: KnownBundleId?,
         _ windowLevel: MacOsWindowLevel?,
+        tileStandardWindows: Bool = false,
     ) -> Bool {
+        // Custom title bars and games often have no green button. For the opt-in policy trust the
+        // window's role instead. The popup filter still runs first, and sheets/dialogs still float.
+        if tileStandardWindows {
+            return get(Ax.subroleAttr) != kAXStandardWindowSubrole || get(Ax.modalAttr) == true
+        }
         // Note: a lot of windows don't have title on startup. So please don't rely on the title
 
         if id == ._1password && windowLevel != .normalWindow {
@@ -204,10 +210,11 @@ extension AxUiElementMock {
         _ id: KnownBundleId?,
         _ activationPolicy: NSApplication.ActivationPolicy,
         _ windowLevel: MacOsWindowLevel?,
+        tileStandardWindows: Bool = false,
     ) -> AxUiElementWindowType {
         .new(
             isWindow: isWindowHeuristic(axApp: axApp, id, activationPolicy, windowLevel),
-            isDialog: { isDialogHeuristic(id, windowLevel) },
+            isDialog: { isDialogHeuristic(id, windowLevel, tileStandardWindows: tileStandardWindows) },
         )
     }
 }

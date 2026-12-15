@@ -3,6 +3,24 @@ import Common
 import XCTest
 
 final class AxWindowKindTest: XCTestCase {
+    func testTileStandardWindowsDoesNotRequireFullscreenButton() {
+        var window: [String: Json] = ["AXSubrole": .string("AXStandardWindow"), "AXModal": .bool(false)]
+        XCTAssertTrue(window.isDialogHeuristic(nil, .normalWindow))
+        XCTAssertFalse(window.isDialogHeuristic(nil, .normalWindow, tileStandardWindows: true))
+        window["AXModal"] = .bool(true)
+        XCTAssertTrue(window.isDialogHeuristic(nil, .normalWindow, tileStandardWindows: true))
+        window["AXModal"] = .bool(false)
+        window["AXSubrole"] = .string("AXDialog")
+        XCTAssertTrue(window.isDialogHeuristic(nil, .normalWindow, tileStandardWindows: true))
+    }
+
+    @MainActor func testTileStandardWindowsOptIn() {
+        let result = parseConfig("tile-standard-windows = true")
+        assertEquals(result.errors, [])
+        XCTAssertTrue(result.config.tileStandardWindows)
+        XCTAssertFalse(defaultConfig.tileStandardWindows)
+    }
+
     func test() throws {
         try checkAxDumpsRecursive(projectRoot.appending(path: "./axDumps"))
     }
