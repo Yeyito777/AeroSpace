@@ -9,8 +9,8 @@ include::util/man-attributes.adoc[]
 == Synopsis
 [verse]
 // tag::synopsis[]
-aerospace focus-monitor [-h|--help] [--wrap-around] (left|down|up|right)
-aerospace focus-monitor [-h|--help] [--wrap-around] (next|prev)
+aerospace focus-monitor [-h|--help] [--wrap-around [--fullscreen-if-single]] (left|down|up|right)
+aerospace focus-monitor [-h|--help] [--wrap-around [--fullscreen-if-single]] (next|prev)
 aerospace focus-monitor [-h|--help] [--] <monitor-pattern>...
 
 // end::synopsis[]
@@ -26,6 +26,11 @@ include::./util/conditional-options-header.adoc[]
 
 -h, --help:: Print help
 --wrap-around:: Make it possible to wrap around focus
+--fullscreen-if-single::
+With just one display, switch focus between the most recent native fullscreen
+window and the most recent tiled or floating window on this workspace.
+If there is no native fullscreen window, toggle `fullscreen --no-outer-gaps`
+instead. A lone native fullscreen window stays fullscreen. Requires `--wrap-around`.
 
 // =========================================================== Arguments
 include::./util/conditional-arguments-header.adoc[]

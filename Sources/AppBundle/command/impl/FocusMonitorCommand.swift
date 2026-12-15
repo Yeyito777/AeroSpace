@@ -7,10 +7,31 @@ struct FocusMonitorCommand: Command {
 
     func run(_ env: CmdEnv, _ io: CmdIo) -> BinaryExitCode {
         guard let target = args.resolveTargetOrReportError(env, io) else { return .fail }
+        if args.fullscreenIfSingle && monitors.count == 1 {
+            return toggleFullscreenFocus(target, io)
+        }
         return switch args.target.val.resolve(target.workspace.workspaceMonitor, wrapAround: args.wrapAround) {
             case .success(let targetMonitor): .from(bool: targetMonitor.activeWorkspace.focusWorkspace())
             case .failure(let msg): .fail(io.err(msg))
         }
+    }
+
+    @MainActor
+    private func toggleFullscreenFocus(_ target: LiveFocus, _ io: CmdIo) -> BinaryExitCode {
+        guard let window = target.windowOrNil else { return .succ }
+        let inNativeSpace = window.parent is MacosFullscreenWindowsContainer
+        // Read existing branches in focus order. Creating an empty container would change MRU.
+        for branch in target.workspace.mruChildren {
+            let oppositeSide = inNativeSpace
+                ? branch is TilingContainer || branch is FloatingWindowsContainer
+                : branch is MacosFullscreenWindowsContainer
+            if oppositeSide, let other = branch.mostRecentWindowRecursive {
+                return .from(bool: other.focusWindow())
+            }
+        }
+        // Never force an app out of its native Space, even when it's alone on this tag.
+        if inNativeSpace { return .succ }
+        return window.setInPlaceFullscreen(!window.isFullscreen, noOuterGaps: true, io: io)
     }
 }
 

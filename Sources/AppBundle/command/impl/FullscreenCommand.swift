@@ -25,21 +25,28 @@ struct FullscreenCommand: Command {
                     return .succ(io.err(msg))
             }
         }
-        guard window.layoutReason == .standard else {
+        return window.setInPlaceFullscreen(newState, noOuterGaps: args.noOuterGaps, io: io)
+    }
+}
+
+extension Window {
+    @MainActor
+    func setInPlaceFullscreen(_ newState: Bool, noOuterGaps: Bool, io: CmdIo) -> BinaryExitCode {
+        guard layoutReason == .standard else {
             return .fail(io.err("Exit native fullscreen or restore the window first"))
         }
-        if newState && window.isFloating {
-            guard let frame = window.floatingFrame() else {
+        if newState && isFloating {
+            guard let frame = floatingFrame() else {
                 return .fail(io.err("Can't read the floating window's restore frame"))
             }
-            window.floatingRestoreFrame = frame
-            window.lastFloatingSize = frame.size
+            floatingRestoreFrame = frame
+            lastFloatingSize = frame.size
         }
-        window.isFullscreen = newState
-        window.noOuterGapsInFullscreen = args.noOuterGaps
+        isFullscreen = newState
+        noOuterGapsInFullscreen = noOuterGaps
 
         // Focus on its own workspace
-        window.markAsMostRecentChild()
+        markAsMostRecentChild()
         return .succ
     }
 }

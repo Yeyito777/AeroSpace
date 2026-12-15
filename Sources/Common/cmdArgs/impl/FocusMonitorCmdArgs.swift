@@ -6,6 +6,7 @@ public struct FocusMonitorCmdArgs: CmdArgs {
         help: focus_monitor_help_generated,
         flags: [
             "--wrap-around": trueBoolFlag(\.wrapAround),
+            "--fullscreen-if-single": trueBoolFlag(\.fullscreenIfSingle),
         ],
         posArgs: [
             dashDashArg(mandatory: false),
@@ -14,12 +15,14 @@ public struct FocusMonitorCmdArgs: CmdArgs {
     )
 
     public var wrapAround: Bool = false
+    public var fullscreenIfSingle: Bool = false
     public var target: Lateinit<MonitorTarget> = .uninitialized
 }
 
 func parseFocusMonitorCmdArgs(_ args: StrArrSlice) -> ParsedCmd<FocusMonitorCmdArgs> {
     parseSpecificCmdArgs(FocusMonitorCmdArgs(rawArgs: args), args)
         .filter("--wrap-around is incompatible with <monitor-pattern> argument") { !$0.wrapAround || !$0.target.val.isPatterns }
+        .filter("--fullscreen-if-single requires --wrap-around") { !$0.fullscreenIfSingle || $0.wrapAround }
 }
 
 func parseMonitorTarget(i: PosArgParserInput) -> ParsedCliArgs<MonitorTarget> {

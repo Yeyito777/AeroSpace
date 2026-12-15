@@ -38,7 +38,7 @@ Option mapping, `alt` means the **physical Command key**.
 | Alt+Enter | Move the focused window to the far-left edge |
 | Alt+Period | Fill the current workspace without switching macOS Spaces; press again to restore |
 | Alt+M or Alt+Shift+Period | Toggle just the focused window between floating and tiling |
-| Alt+Comma | Focus the other monitor |
+| Alt+Comma | Focus the next monitor. With one display, switch between native fullscreen and the last regular window on this tag; if none is in native fullscreen, act like Alt+Period. |
 | Alt+Shift+Comma | Move the focused window to the other monitor (focus follows) |
 | Ctrl+Minus | Type an em dash |
 
