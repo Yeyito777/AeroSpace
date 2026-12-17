@@ -25,4 +25,7 @@
 // func _AXUIElementGetWindow(_ axUiElement: AXUIElement, _ id: inout CGWindowID) -> AXError
 AXError _AXUIElementGetWindow(AXUIElementRef element, uint32_t *identifier);
 
+bool restoreWindowManagerRole(void);
+void restoreKarabinerInput(void);
+
 #endif

@@ -13,6 +13,10 @@ enum GlobalObserver {
         let activatedAppPid = notifApp?.processIdentifier
         let notifAppName = notifApp?.localizedName
         Task.startUnstructured { @MainActor in
+            if notifName == NSWorkspace.didActivateApplicationNotification.rawValue ||
+                notifName == NSWorkspace.activeSpaceDidChangeNotification.rawValue {
+                GameInputPriority.update()
+            }
             if !TrayMenuModel.shared.isEnabled { return }
             FocusTrace.log("notification \(notifName.replacingOccurrences(of: "NSWorkspace", with: "")) \(notifAppName ?? "-") pid \(activatedAppPid ?? 0)")
             if notifName == NSWorkspace.didLaunchApplicationNotification.rawValue {
@@ -55,6 +59,7 @@ enum GlobalObserver {
 
     @MainActor
     static func initObserver() {
+        GameInputPriority.update()
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main, using: onNotif)
         nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main, using: onNotif)

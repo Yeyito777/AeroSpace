@@ -49,6 +49,22 @@ Alt+J/K navigate right/left through tiles and floating windows, with native
 fullscreen windows at the right end of the row. The native green button
 still uses macOS Spaces and their transition animation.
 
+## Game Mode and keyboard input
+
+On macOS 15, bringing AnyCraft to the front with Game Mode enabled can
+delay workspace shortcuts during a build. This fork checks its own
+scheduling role while `io.yeyito.anycraft` is frontmost. If macOS assigns
+the throttled role, AeroSpace requests the normal background UI role and
+clears the background flag on the current user's throttled Karabiner core
+and console services. The system service, device driver, game and build
+processes keep their existing priorities. No separate launch agent is needed.
+
+To check after a macOS or Karabiner update, compare `ps -axo pid,pri,comm`
+with the game in front and with a terminal in front. On macOS 15.6.1 the
+AeroSpace main thread returned from 4 to 46 and the two Karabiner services
+from 4 to 20. Changing Karabiner's installation paths may require updating
+the two exact paths in `Sources/PrivateApi/game_input.c`.
+
 ## Restore
 
 These are machine-specific files. Review them first and back up your existing
