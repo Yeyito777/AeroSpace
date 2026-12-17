@@ -134,20 +134,46 @@ final class FloatingLayoutTest: XCTestCase {
         assertEquals(focus.windowOrNil, w)
     }
 
-    func testStackedFloatsHaveStableKeyboardOrderAndNativeIsReachable() async throws {
+    func testStackedFloatsHaveStableKeyboardOrderWithoutNativeSpaces() async throws {
         let ws = focus.workspace
         let floats = (1 ... 4).map { TestWindow.new(id: UInt32($0), parent: ws.floatingWindowsContainer, rect: original) }
         floats[3].isMacosFullscreenForTest = true
         try await normalizeLayoutReason()
         XCTAssertTrue(floats[0].focusWindow())
-        for id: UInt32 in [2, 3, 4] {
+        for id: UInt32 in [2, 3, 3] {
             await runCommand("focus right")
             assertEquals(focus.windowOrNil?.windowId, id)
         }
         await runCommand("focus left")
-        assertEquals(focus.windowOrNil?.windowId, 3)
+        assertEquals(focus.windowOrNil?.windowId, 2)
+        await runCommand("focus --dfs-index 3")
+        assertEquals(focus.windowOrNil, floats[3])
         assertEquals(ws.floatingWindows.map(\.windowId), [1, 2, 3])
         XCTAssertTrue(ws.rootTilingContainer.children.isEmpty)
+    }
+
+    func testLeftAndRightStayOnDesktopAndCommaSwitchesNativeSpace() async throws {
+        let root = focus.workspace.rootTilingContainer
+        let left = TestWindow.new(id: 1, parent: root)
+        let right = TestWindow.new(id: 2, parent: root)
+        let native = TestWindow.new(id: 3, parent: root)
+        native.isMacosFullscreenForTest = true
+        try await normalizeLayoutReason()
+        XCTAssertTrue(left.focusWindow())
+        await runCommand("focus right")
+        await runCommand("focus right")
+        assertEquals(focus.windowOrNil, right)
+        let comma = "focus-monitor --wrap-around --fullscreen-if-single next"
+        await runCommand(comma)
+        assertEquals(focus.windowOrNil, native)
+        await runCommand("focus left")
+        assertEquals(focus.windowOrNil, native)
+        await runCommand(comma)
+        assertEquals(focus.windowOrNil, right)
+        await runCommand("focus left")
+        assertEquals(focus.windowOrNil, left)
+        await runCommand("focus --wrap-around left")
+        assertEquals(focus.windowOrNil, right)
     }
 
     func testFirstDetectionDoesNotWriteStaleInitialSize() async {

@@ -45,9 +45,9 @@ Option mapping, `alt` means the **physical Command key**.
 Regular windows from all apps tile by default. Dialogs and vimbrowser
 DevTools float. Alt+M replaces the old shortcut for workspace M. In native
 fullscreen it changes the window's layout on exit without leaving the Space.
-Alt+J/K navigate right/left through tiles and floating windows, with native
-fullscreen windows at the right end of the row. The native green button
-still uses macOS Spaces and their transition animation.
+Alt+J/K navigate right/left through tiles and floating windows without
+switching macOS Spaces. On one display, use Alt+Comma to switch between
+the desktop and native fullscreen on the same tag.
 
 ## Game Mode and keyboard input
 

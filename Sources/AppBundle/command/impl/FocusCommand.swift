@@ -18,7 +18,7 @@ struct FocusCommand: Command {
         // A flat row needs no temporary reparenting. Rebinding the floats used to reorder equal-center
         // windows on every keypress, so cycling through stacked windows could get stuck on the same pair.
         let flat = config.horizontalTilingOnly && includeFloats
-        let row = flat ? horizontalFocusOrder(target.workspace) : nil
+        let row = flat ? horizontalFocusOrder(target.workspace, for: args.target) : nil
         let floatingWindows = includeFloats && !flat ? await makeFloatingWindowsSeenAsTiling(workspace: target.workspace) : []
         defer {
             if !floatingWindows.isEmpty {
@@ -81,8 +81,13 @@ struct FocusCommand: Command {
 }
 
 @MainActor
-private func horizontalFocusOrder(_ workspace: Workspace) -> [Window]? {
-    let native = workspace.children.compactMap { $0 as? MacosFullscreenWindowsContainer }.flatMap(\.allLeafWindowsRecursive)
+private func horizontalFocusOrder(_ workspace: Workspace, for target: FocusCmdTarget) -> [Window]? {
+    // Native Spaces aren't desktop neighbors. Keep their existing positions for DFS commands.
+    let native: [Window] = switch target {
+        case .dfsIndex, .dfsRelative:
+            workspace.children.compactMap { $0 as? MacosFullscreenWindowsContainer }.flatMap(\.allLeafWindowsRecursive)
+        case .direction, .windowId: []
+    }
     guard !workspace.floatingWindows.isEmpty || !native.isEmpty else { return nil }
     let monitor = workspace.workspaceMonitor.rect
     let tiles = workspace.rootTilingContainer.allLeafWindowsRecursive
@@ -96,7 +101,7 @@ private func horizontalFocusOrder(_ workspace: Workspace) -> [Window]? {
         let x = frame.map { $0.topLeft(on: monitor).x + $0.size.width / 2 } ?? monitor.center.x
         entries.append((window, x))
     }
-    // Swift's stable sort keeps tree order for ties. Native Spaces are reachable past the right edge.
+    // Swift's stable sort keeps tree order for ties.
     return entries.sorted { $0.x < $1.x }.map(\.window) + native
 }
 
