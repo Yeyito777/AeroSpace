@@ -7,7 +7,7 @@ struct FocusBackAndForthCommand: Command {
 
     func run(_ env: CmdEnv, _ io: CmdIo) -> BinaryExitCode {
         switch prevFocus {
-            case let prevFocus?: .from(bool: setFocus(to: prevFocus))
+            case let prevFocus?: .from(bool: setFocusFromUser(to: prevFocus))
             case nil: .fail(io.err("Prev window has been closed"))
         }
     }

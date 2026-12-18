@@ -46,7 +46,7 @@ enum GlobalObserver {
                        MacApp.allAppsMap.values.count(where: { $0.nsApp.isHidden }) == 1
                     {
                         // Force focus
-                        _ = w.focusWindow()
+                        _ = w.focusWindow(fromUser: false)
                         w.nativeFocus()
                     }
                     for app in MacApp.allAppsMap.values {

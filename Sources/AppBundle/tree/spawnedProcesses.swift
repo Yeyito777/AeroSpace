@@ -2,10 +2,11 @@ import AppKit
 import Common
 
 /// Processes started with `aerospace spawn`. Their windows, and the windows of their descendant processes, open on the
-/// requested workspace instead of the focused one, and never take the focus to it (see updateFocusCache)
+/// requested workspace. Only suppress activation until the user focuses one of their windows through AeroSpace.
 private struct SpawnedProcess {
     let startTime: UInt64
     let workspaceName: String
+    var suppressFocus = true
 }
 
 @MainActor private var spawnedProcesses: [pid_t: SpawnedProcess] = [:]
@@ -27,9 +28,17 @@ private let firstWindowPollInterval: Duration = .milliseconds(10)
     return true
 }
 
-/// The workspace that `aerospace spawn` requested for the windows of the process or of one of its ancestors
-@MainActor func spawnWorkspaceName(pid: pid_t) -> String? {
-    spawnedRoot(pid: pid).flatMap { spawnedProcesses[$0]?.workspaceName }
+/// The workspace of a still-backgrounded spawn, for both app activation and native window focus.
+@MainActor func backgroundSpawnWorkspaceName(pid: pid_t) -> String? {
+    guard let root = spawnedRoot(pid: pid), let spawned = spawnedProcesses[root], spawned.suppressFocus else { return nil }
+    return spawned.workspaceName
+}
+
+/// A helper can own the focused window while its parent activates the app. Release the whole registration,
+/// not just that helper or every app on its workspace. Keep routing future windows to the requested workspace.
+@MainActor func handOffSpawnedProcess(pid: pid_t) {
+    guard let root = spawnedRoot(pid: pid) else { return }
+    spawnedProcesses[root]?.suppressFocus = false
 }
 
 /// The workspace for a new window of the process. See MacWindow.getOrRegister

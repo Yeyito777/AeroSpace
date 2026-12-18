@@ -24,8 +24,10 @@ The windows of `<command>`, and of the processes that it starts, are placed stra
 appear. They never show up in the focused workspace and never change its layout. `<workspace>` is created if it
 doesn't exist, and like any other empty invisible workspace it disappears once its windows are gone.
 
-The process can't take the focus to `<workspace>`: AeroSpace declines it when the app activates itself (most apps
-do on launch) and gives the focus back. Switch to `<workspace>` to use its windows.
+At first AeroSpace gives the focus back if the app tries to switch workspaces by activating itself (as most apps
+do on launch). Once you focus one of its windows with AeroSpace, including by switching to `<workspace>` with that
+window selected, the Dock and app switcher work normally for the process and its descendants. Other commands
+spawned on the same workspace stay in the background until you focus their windows too.
 
 The CLI client registers its own process with the server and then replaces itself with `<command>`
 (`exec`, which keeps the pid), so `<command>` runs with the environment, working directory and terminal of the

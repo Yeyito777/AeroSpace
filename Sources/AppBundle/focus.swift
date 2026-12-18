@@ -78,9 +78,9 @@ private struct FrozenFocus: AeroAny, Equatable, Sendable {
     return status
 }
 extension Window {
-    @MainActor func focusWindow() -> Bool {
+    @MainActor func focusWindow(fromUser: Bool = true) -> Bool {
         if let focus = toLiveFocusOrNil() {
-            return setFocus(to: focus)
+            return fromUser ? setFocusFromUser(to: focus) : setFocus(to: focus)
         } else {
             // todo We should also exit-native-hidden/unminimize[/exit-native-fullscreen?] window if we want to fix ID-B6E178F2
             //      and retry to focus the window. Otherwise, it's not possible to focus minimized/hidden windows
@@ -91,7 +91,7 @@ extension Window {
     @MainActor func toLiveFocusOrNil() -> LiveFocus? { visualWorkspace.map { LiveFocus(windowOrNil: self, workspace: $0) } }
 }
 extension Workspace {
-    @MainActor func focusWorkspace() -> Bool { setFocus(to: toLiveFocus()) }
+    @MainActor func focusWorkspace() -> Bool { setFocusFromUser(to: toLiveFocus()) }
 
     func toLiveFocus() -> LiveFocus {
         if let wd = mostRecentWindowRecursive {

@@ -161,6 +161,16 @@ struct DeclinedNativeFocus: Equatable {
 @MainActor private var raceProtection = NativeFocusRaceProtection()
 @MainActor private var deferredNativeFocusTask: Task<(), Never>? = nil
 
+/// Unlike native notifications and automatic replacements after a close, an explicit focus request
+/// accepts the selected app, even if the model already points at its window.
+@MainActor func setFocusFromUser(to newFocus: LiveFocus) -> Bool {
+    guard setFocus(to: newFocus) else { return false }
+    if let window = newFocus.windowOrNil { handOffSpawnedProcess(pid: window.app.pid) }
+    // The user can switch there and back before the next native focus refresh.
+    if declinedNativeFocus?.workspaceName != newFocus.workspace.name { declinedNativeFocus = nil }
+    return true
+}
+
 @MainActor
 func protectFocusAfterWindowClose(workspaceName: String) {
     raceProtection.recordWindowClose(workspaceName: workspaceName)
@@ -176,7 +186,7 @@ func noteNativeAppActivation(appPid: Int32) {
     raceProtection.recordAppActivation(appPid: appPid)
     // A spawned app activates itself on launch before AeroSpace knows any of its windows. Don't let it keep the
     // keyboard meanwhile
-    if let spawnWorkspaceName = spawnWorkspaceName(pid: appPid),
+    if let spawnWorkspaceName = backgroundSpawnWorkspaceName(pid: appPid),
        !focus.workspace.allLeafWindowsRecursive.contains(where: { $0.app.pid == appPid })
     {
         FocusTrace.log("  declined activation: pid \(appPid) was spawned on ws \(spawnWorkspaceName)")
@@ -264,7 +274,7 @@ private func reassertIntendedNativeFocus() {
         FocusTrace.log("  suppressed: still the focus that was declined")
         reassertIntendedNativeFocus()
         return
-    } else if let spawnWorkspaceName = spawnWorkspaceName(pid: appPid) {
+    } else if let spawnWorkspaceName = backgroundSpawnWorkspaceName(pid: appPid) {
         // The app activates itself (e.g. on launch), the user didn't ask to go there
         FocusTrace.log("  suppressed: pid \(appPid) was spawned on ws \(spawnWorkspaceName)")
         declinedNativeFocus = decline
@@ -320,7 +330,7 @@ private func reassertIntendedNativeFocus() {
         workspaceLeftByFollowingNativeFocus = (currentWorkspaceName, .now)
     }
     deferredNativeFocusTask?.cancel()
-    _ = nativeFocused.focusWindow()
+    _ = nativeFocused.focusWindow(fromUser: false)
     lastKnownNativeFocusedWindowId = nativeFocused.windowId
     updateLastNativeFocusedWindow(nativeFocused)
 }

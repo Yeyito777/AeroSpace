@@ -24,18 +24,63 @@ final class SpawnCommandTest: XCTestCase {
         assertEquals(parseCommand("spawn --workspace bg --").errorOrNil, "ERROR: '--' must be followed by '<command>'")
     }
 
-    func testWindowsOfDescendantProcessesGoToTheWorkspace() throws {
+    func testWorkspaceSwitchHandsOffOnlyTheSelectedSpawnTree() throws {
         let child = Process()
         child.executableURL = URL(filePath: "/bin/sleep")
         child.arguments = ["10"]
         try child.run()
         defer { child.terminate() }
 
-        XCTAssertNil(spawnWorkspaceName(pid: child.processIdentifier))
-        XCTAssertTrue(registerSpawnedProcess(pid: getpid(), workspaceName: "bg"))
-        assertEquals(spawnWorkspaceName(pid: getpid()), "bg")
-        assertEquals(spawnWorkspaceName(pid: child.processIdentifier), "bg")
-        XCTAssertNil(spawnWorkspaceName(pid: 1))
+        let current = Workspace.get(byName: "spawn-start")
+        let background = Workspace.get(byName: "bg")
+        let focused = TestWindow.new(id: 9311, parent: current.rootTilingContainer)
+        XCTAssertTrue(focused.focusWindow())
+        let other = TestWindow.new(id: 9312, parent: background.rootTilingContainer)
+        let helper = Window(
+            id: 9313, TestApp(pid: child.processIdentifier), lastFloatingSize: nil,
+            parent: background.rootTilingContainer, adaptiveWeight: 1, index: INDEX_BIND_LAST,
+        )
+        helper.markAsMostRecentChild()
+        XCTAssertNil(backgroundSpawnWorkspaceName(pid: helper.app.pid))
+        XCTAssertTrue(registerSpawnedProcess(pid: getpid(), workspaceName: background.name))
+        XCTAssertTrue(registerSpawnedProcess(pid: other.app.pid, workspaceName: background.name))
+        assertEquals(backgroundSpawnWorkspaceName(pid: helper.app.pid), background.name)
+        XCTAssertNil(backgroundSpawnWorkspaceName(pid: 1))
+
+        noteNativeAppActivation(appPid: getpid())
+        assertEquals(TestApp.shared.focusedWindow, focused)
+        updateFocusCache(helper) // Activating itself doesn't count
+        assertEquals(focus.windowOrNil, focused)
+        assertEquals(backgroundSpawnWorkspaceName(pid: getpid()), background.name)
+
+        XCTAssertTrue(background.focusWorkspace())
+        assertEquals(focus.windowOrNil, helper)
+        XCTAssertNil(backgroundSpawnWorkspaceName(pid: getpid()))
+        XCTAssertNil(backgroundSpawnWorkspaceName(pid: helper.app.pid))
+        assertEquals(backgroundSpawnWorkspaceName(pid: other.app.pid), background.name)
+        assertEquals(spawnWorkspaceForNewWindow(pid: helper.app.pid), background)
+
+        XCTAssertTrue(current.focusWorkspace()) // No intervening native refresh to clear the original decline
+        TestApp.shared.focusedWindow = nil
+        noteNativeAppActivation(appPid: getpid())
+        XCTAssertNil(TestApp.shared.focusedWindow) // Don't reclaim focus from the parent either
+        updateFocusCache(helper) // A subsequent native switch to the helper is accepted
+        assertEquals(focus.windowOrNil, helper)
+    }
+
+    func testNativeFocusDoesNotHandOffButExplicitFocusOfSameWindowDoes() async {
+        let workspace = focus.workspace
+        let spawned = TestWindow.new(id: 9321, parent: workspace.rootTilingContainer)
+        XCTAssertTrue(registerSpawnedProcess(pid: spawned.app.pid, workspaceName: workspace.name))
+        updateFocusCache(spawned)
+        assertEquals(focus.windowOrNil, spawned)
+        assertEquals(backgroundSpawnWorkspaceName(pid: spawned.app.pid), workspace.name)
+
+        let result = await parseCommand("focus --window-id 9321").cmdOrDie.run(.defaultEnv, .emptyStdin)
+        assertEquals(result.exitCode.rawValue, 0)
+        XCTAssertNil(backgroundSpawnWorkspaceName(pid: spawned.app.pid))
+        XCTAssertTrue(registerSpawnedProcess(pid: spawned.app.pid, workspaceName: workspace.name))
+        assertEquals(backgroundSpawnWorkspaceName(pid: spawned.app.pid), workspace.name)
     }
 
     func testDeadProcess() async throws {
